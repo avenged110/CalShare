@@ -67,9 +67,10 @@ public struct BasicCredentials: Sendable, Equatable {
         guard parts.count == 2, parts[0].lowercased() == "basic",
               let decoded = Data(base64Encoded: String(parts[1]).trimmingCharacters(in: .whitespaces)),
               let text = String(data: decoded, encoding: .utf8),
-              let colon = text.firstIndex(of: ":") else { return nil }
-        return BasicCredentials(username: String(text[text.startIndex..<colon]),
-                                password: String(text[text.index(after: colon)...]))
+              // By scalar: a password can start with an accent that joins onto the colon.
+              let colon = text.unicodeScalars.firstIndex(of: ":") else { return nil }
+        return BasicCredentials(username: String(text.unicodeScalars[..<colon]),
+                                password: String(text.unicodeScalars[colon...].dropFirst()))
     }
 }
 

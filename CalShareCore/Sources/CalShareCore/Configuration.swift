@@ -51,6 +51,12 @@ public struct ServerConfiguration: Codable, Equatable, Sendable {
         thisMacEnrolled = try container.decodeIfPresent(Bool.self, forKey: .thisMacEnrolled) ?? false
         hourlyBackupsToKeep = try container.decodeIfPresent(Int.self, forKey: .hourlyBackupsToKeep) ?? defaults.hourlyBackupsToKeep
         dailyBackupsToKeep = try container.decodeIfPresent(Int.self, forKey: .dailyBackupsToKeep) ?? defaults.dailyBackupsToKeep
+        // The file can be edited by hand, past the checks Settings makes.
+        // (0 stands for any free port.)
+        if (1..<1024).contains(httpsPort) || (1..<1024).contains(httpPort) || (httpsPort == httpPort && httpsPort != 0) { (httpsPort, httpPort) = (defaults.httpsPort, defaults.httpPort) }
+        if hourlyBackupsToKeep < 1 { hourlyBackupsToKeep = defaults.hourlyBackupsToKeep }
+        if dailyBackupsToKeep < 1 { dailyBackupsToKeep = defaults.dailyBackupsToKeep }
+        customHostnames = customHostnames.map { $0.lowercased() }.filter(Self.isValidHostname)
     }
 
     public static func isValidHostname(_ name: String) -> Bool {

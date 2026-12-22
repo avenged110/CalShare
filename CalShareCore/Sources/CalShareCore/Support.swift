@@ -80,6 +80,16 @@ public enum HTTPDate {
 }
 
 public enum XMLEscape {
+    /// `string` as a device gets it, without the characters XML can't carry; nil when it has
+    /// none, and arrives as it is.
+    static func delivered(_ string: String) -> String? {
+        func isDropped(_ scalar: Unicode.Scalar) -> Bool {
+            scalar.value < 0x20 && scalar != "\t" && scalar != "\n" && scalar != "\r" || scalar.value == 0xFFFE || scalar.value == 0xFFFF
+        }
+        guard string.unicodeScalars.contains(where: isDropped) else { return nil }
+        return String(String.UnicodeScalarView(string.unicodeScalars.filter { !isDropped($0) }))
+    }
+
     public static func text(_ string: String) -> String {
         // By bytes, several times as fast as by characters: every byte that needs anything
         // done is ASCII, but for U+FFFE and U+FFFF.
@@ -111,6 +121,18 @@ public enum XMLEscape {
         if pending == 0 { return string }
         out.append(contentsOf: bytes[pending...])
         return String(decoding: out, as: UTF8.self)
+    }
+}
+
+extension String {
+    /// Whether two names are the same bytes, as the database compares them. `==` also takes
+    /// "é" for "e" with an accent added, which can be the names of two different items.
+    func isIdentical(to other: String) -> Bool { utf8.elementsEqual(other.utf8) }
+
+    /// The start of text a client sent, short enough to show in a list or keep in a log.
+    func clipped(to length: Int) -> String {
+        guard utf8.count > length else { return self }
+        return String(String.UnicodeScalarView(unicodeScalars.prefix(length))) + "…"
     }
 }
 

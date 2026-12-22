@@ -137,8 +137,10 @@ public final class EnrollmentHandler: @unchecked Sendable, Loggable {
     static func hostWithoutPort(_ header: String?) -> String? {
         guard var host = header?.trimmingCharacters(in: .whitespaces), !host.isEmpty else { return nil }
         if host.hasPrefix("[") {
-            if let close = host.firstIndex(of: "]") { return String(host[host.index(after: host.startIndex)..<close]) }
-            return nil
+            guard let close = host.firstIndex(of: "]") else { return nil }
+            let address = String(host[host.index(after: host.startIndex)..<close])
+            // It goes into a redirect, so nothing but an address.
+            return address.contains(":") && IPAddressBytes.parse(address) != nil ? address : nil
         }
         if let colon = host.lastIndex(of: ":") { host = String(host[host.startIndex..<colon]) }
         return ServerConfiguration.isValidHostname(host) || IPAddressBytes.parse(host) != nil ? host : nil

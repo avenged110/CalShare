@@ -73,7 +73,9 @@ enum Verifier {
 
         // What's stored, straight from the database.
         let stored = try store.resources(collectionID: collection.id)
-        let storedURIs = Set(stored.map(\.uri))
+        // Named as in a path, percent-encoded: decoded names can be equal as text and still be
+        // different items.
+        let storedURIs = Set(stored.map { URLPath.encode($0.uri) })
         for resource in stored where Store.etag(for: resource.data) != resource.etag {
             problems.append("\(resource.uri): its ETag doesn't match its data, so devices may not notice its changes.")
         }
@@ -106,8 +108,8 @@ enum Verifier {
         // Devices may write while this runs. Only items unchanged from start to finish are
         // held to account; an item added, edited, moved, or deleted meanwhile is neither
         // missing nor extra, just in motion.
-        let after = Dictionary(try store.resources(collectionID: collection.id).map { ($0.uri, $0.etag) }, uniquingKeysWith: { a, _ in a })
-        let before = Dictionary(stored.map { ($0.uri, $0.etag) }, uniquingKeysWith: { a, _ in a })
+        let after = Dictionary(try store.resources(collectionID: collection.id).map { (URLPath.encode($0.uri), $0.etag) }, uniquingKeysWith: { a, _ in a })
+        let before = Dictionary(stored.map { (URLPath.encode($0.uri), $0.etag) }, uniquingKeysWith: { a, _ in a })
         let stable = Set(before.keys.filter { after[$0] == before[$0] })
         // An item can come and go entirely between the two looks, so "returned but never
         // stored" holds only if nothing at all was written meanwhile.
@@ -118,11 +120,11 @@ enum Verifier {
         compare(synced, stable: stable, known: known, "sync", &problems)
         compare(fetchedNames, stable: stable, known: known, "fetch", &problems)
 
-        let storedByURI = Dictionary(stored.map { ($0.uri, $0) }, uniquingKeysWith: { a, _ in a })
+        let storedByURI = Dictionary(stored.map { (URLPath.encode($0.uri), $0) }, uniquingKeysWith: { a, _ in a })
         for (href, item) in fetched.sorted(by: { $0.key < $1.key }) {
-            let uri = String(href.dropFirst(path.count)).removingPercentEncoding ?? String(href.dropFirst(path.count))
-            guard stable.contains(uri) else { continue }
-            if let resource = storedByURI[uri], item.etag != resource.etag {
+            let name = String(href.dropFirst(path.count)), uri = name.removingPercentEncoding ?? name
+            guard stable.contains(name) else { continue }
+            if let resource = storedByURI[name], item.etag != resource.etag {
                 problems.append("\(uri): devices are given a different ETag than the stored one.")
             }
             guard let text = item.data else {
@@ -142,24 +144,22 @@ enum Verifier {
                      fetched: fetchedNames.count, problems: problems, components: collection.components)
     }
 
-    /// Item names (the last path segment, decoded) of the hrefs directly under `path`.
+    /// Item names (the last path segment, still percent-encoded) of the hrefs directly under `path`.
     private static func names(_ hrefs: some Sequence<String>, under path: String) -> Set<String> {
-        Set(hrefs.filter { $0.hasPrefix(path) && $0 != path }.map {
-            let name = String($0.dropFirst(path.count))
-            return name.removingPercentEncoding ?? name
-        })
+        Set(hrefs.filter { $0.hasPrefix(path) && $0 != path }.map { String($0.dropFirst(path.count)) })
     }
 
     /// Missing: stable items the read didn't return. Extra: items returned that weren't
     /// stored, checked only when `known` is given (nothing was written during the check).
     private static func compare(_ seen: Set<String>, stable: Set<String>, known: Set<String>?, _ label: String,
                                 _ problems: inout [String]) {
+        func examples(_ names: Set<String>) -> String { names.sorted().prefix(3).map { $0.removingPercentEncoding ?? $0 }.joined(separator: ", ") }
         let missing = stable.subtracting(seen), extra = known.map { seen.subtracting($0) } ?? []
         if !missing.isEmpty {
-            problems.append("The \(label) left out \(missing.count) of \(stable.count) items (e.g. \(missing.sorted().prefix(3).joined(separator: ", "))).")
+            problems.append("The \(label) left out \(missing.count) of \(stable.count) items (e.g. \(examples(missing))).")
         }
         if !extra.isEmpty {
-            problems.append("The \(label) included \(extra.count) items that aren't stored (e.g. \(extra.sorted().prefix(3).joined(separator: ", "))).")
+            problems.append("The \(label) included \(extra.count) items that aren't stored (e.g. \(examples(extra))).")
         }
     }
 }

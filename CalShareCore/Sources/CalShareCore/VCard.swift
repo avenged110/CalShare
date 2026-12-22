@@ -38,7 +38,9 @@ public enum VCard {
     /// Validates a card. `fallbackUID` is used when the card has none (some clients omit it;
     /// rejecting them would only make contacts silently fail to sync).
     public static func validate(_ data: Data, fallbackUID: String) throws(ContactValidationError) -> ContactInfo {
-        let card = try parseCard(data)
+        var card = try parseCard(data)
+        // Judged as devices will get it, too, as ICalendar.validate does.
+        if let text = String(data: data, encoding: .utf8), let delivered = XMLEscape.delivered(text) { card = try parseCard(Data(delivered.utf8)) }
         guard card.property("VERSION") != nil else { throw .missingVersion }
         let uid = card.property("UID")?.value.trimmingCharacters(in: .whitespaces)
         let name = card.property("FN").map { ContentLineParser.unescapeText($0.value) } ?? ""
@@ -62,6 +64,8 @@ public enum VCard {
     /// Concatenates cards for a .vcf export.
     public static func merge(_ cards: [Data]) -> String {
         cards.compactMap { String(data: $0, encoding: .utf8) }
+            // A space at the start would join a card onto the end of the one before.
+            .map { String($0.drop(while: \.isWhitespace)) }
             .map { $0.utf8.last == UInt8(ascii: "\n") ? $0 : $0 + "\r\n" }
             .joined()
     }

@@ -222,12 +222,14 @@ public struct CalSharePaths: Sendable {
 
 public enum AccountError: Error, CustomStringConvertible {
     case weakPassword
+    case unusablePassword
     case store(StoreError)
     case notReady
 
     public var description: String {
         switch self {
         case .weakPassword: "Use a password of at least 8 characters."
+        case .unusablePassword: "The password contains a line break or another character that can't be typed on a device, or is longer than 256 characters."
         case .store(let error): error.description
         case .notReady: "The server is still starting. Try again in a moment."
         }
@@ -1291,7 +1293,8 @@ public final class Supervisor: @unchecked Sendable, Loggable {
     private func requestFinished(_ entry: RequestLogEntry) {
         if entry.status == 503 { storageErrorObserved() }
         let request = "\(entry.method) \(entry.path) from \(entry.remoteAddress)"
-        if entry.status >= 500 {
+        // 501 is the right answer to a method CalShare doesn't have, not a failure of its own.
+        if entry.status >= 500, entry.status != 501 {
             fault(.serverError, "\(request) failed with status \(entry.status) (\(HTTPResponse.reason(entry.status))).")
         } else if entry.milliseconds > 30_000 {
             fault(.slowRequest, "\(request) took \(entry.milliseconds / 1000) s to answer.")
@@ -1514,7 +1517,10 @@ public final class Supervisor: @unchecked Sendable, Loggable {
 
     @discardableResult
     public func createAccount(username: String, displayName: String, password: String) throws -> AccountSummary {
-        guard password.count >= 8 else { throw AccountError.weakPassword }
+        try Self.check(password)
+        // Shown on every device, on one line.
+        let displayName = displayName.components(separatedBy: .controlCharacters.union(.newlines)).joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces).clipped(to: 128)
         guard let store = sync({ store }) else { throw AccountError.notReady }
         do {
             let user = try store.createUser(username: username, displayName: displayName, passwordHash: PasswordHasher.hash(password))
@@ -1526,6 +1532,14 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         }
     }
 
+    /// Control characters can come in with pasted text. They can't be typed on a device, and
+    /// would make the setup profile that carries the password unreadable.
+    private static func check(_ password: String) throws {
+        guard password.count >= 8 else { throw AccountError.weakPassword }
+        guard password.utf8.count <= 1_024, password.count <= 256,
+              password.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else { throw AccountError.unusablePassword }
+    }
+
     /// Whether `password` is the account's password; for building a profile with it.
     public func checkPassword(_ password: String, for username: String) -> Bool {
         guard let store = sync({ store }), let user = try? store.user(named: username) else { return false }
@@ -1533,7 +1547,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
     }
 
     public func setPassword(_ password: String, for username: String) throws {
-        guard password.count >= 8 else { throw AccountError.weakPassword }
+        try Self.check(password)
         guard let store = sync({ store }), let user = try store.user(named: username) else { throw AccountError.store(.notFound) }
         try store.setPasswordHash(PasswordHasher.hash(password), for: user.id)
         sync { authenticator?.invalidateCache() }

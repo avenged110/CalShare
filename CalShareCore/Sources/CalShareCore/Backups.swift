@@ -87,7 +87,11 @@ public final class BackupManager: @unchecked Sendable, Loggable {
         guard let connection = try? SQLiteConnection(url: url, readOnly: true) else { return false }
         defer { connection.close() }
         guard (try? connection.queryOne("PRAGMA integrity_check"))?.string("integrity_check") == "ok" else { return false }
-        return (try? connection.queryOne("SELECT COUNT(*) AS n FROM users")) != nil
+        // Every table since the first version, so another application's database, or part of
+        // one, never replaces the real one.
+        return ["users", "collections", "resources", "changes", "dead_properties"].allSatisfy {
+            (try? connection.queryOne("SELECT COUNT(*) AS n FROM \($0)")) != nil
+        }
     }
 
     /// Keeps the newest `hourly` automatic backups from the last day, one per day for
@@ -153,13 +157,22 @@ public enum Exporter {
                         text = VCard.merge(resources.map(\.data))
                         fileExtension = "vcf"
                     }
-                    var url = userFolder.appendingPathComponent("\(base).\(fileExtension)")
-                    var suffix = 2
-                    while FileManager.default.fileExists(atPath: url.path) {
-                        url = userFolder.appendingPathComponent("\(base) \(suffix).\(fileExtension)")
-                        suffix += 1
+                    func unusedURL(_ base: String) -> URL {
+                        var url = userFolder.appendingPathComponent("\(base).\(fileExtension)")
+                        var suffix = 2
+                        while FileManager.default.fileExists(atPath: url.path) {
+                            url = userFolder.appendingPathComponent("\(base) \(suffix).\(fileExtension)")
+                            suffix += 1
+                        }
+                        return url
                     }
-                    try Data(text.utf8).write(to: url, options: .atomic)
+                    do {
+                        try Data(text.utf8).write(to: unusedURL(base), options: .atomic)
+                    } catch where base != "Untitled" {
+                        // Some disks refuse names others take. One name mustn't cost the whole
+                        // export; a full disk fails again here.
+                        try Data(text.utf8).write(to: unusedURL("Untitled"), options: .atomic)
+                    }
                     count += 1
                 }
             }
@@ -168,12 +181,24 @@ public enum Exporter {
     }
 
     static func sanitize(_ name: String) -> String {
-        let cleaned = name.map { "/:\\\0".contains($0) ? "-" : $0 }
+        // By scalar, not Character: a slash with an accent on it still separates folders.
+        var cleaned = String.UnicodeScalarView()
+        for scalar in name.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            // Disks refuse characters that Unicode hasn't assigned.
+            case .unassigned, .surrogate, .control, .lineSeparator, .paragraphSeparator: cleaned.append(" ")
+            default: cleaned.append("/:\\".unicodeScalars.contains(scalar) ? "-" : scalar)
+            }
+        }
         let result = String(cleaned).trimmingCharacters(in: .whitespacesAndNewlines)
-        if result.isEmpty || result.hasPrefix(".") { return "Untitled" }
         // A file name holds 255 bytes; this leaves room for a number and the extension.
-        var short = result
-        while short.utf8.count > 200 { short.removeLast() }
-        return short
+        var short = String.UnicodeScalarView(), bytes = 0
+        for scalar in result.unicodeScalars {
+            bytes += String(scalar).utf8.count
+            if bytes > 200 { break }
+            short.append(scalar)
+        }
+        let name = String(short).trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty || name.hasPrefix(".") ? "Untitled" : name
     }
 }

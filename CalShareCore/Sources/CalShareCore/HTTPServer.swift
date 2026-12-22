@@ -223,6 +223,14 @@ final class ConnectionHandler: @unchecked Sendable, Loggable {
     private enum Outgoing { case start(ResponseInfo), data(Data), close }
     private var outgoing: [Outgoing] = []
     private var sending = false
+    /// Response bytes waiting to go out.
+    private var queuedBytes = 0
+    /// Past this, nothing more is read or answered until the client takes what it has asked
+    /// for. One that kept asking and never read would otherwise fill memory with answers.
+    static let maxQueuedBytes = 1024 * 1024
+    private var paused = false
+    /// The client is done sending, not necessarily done reading.
+    private var received = false
     /// The response now going out, for reporting one that's cut off.
     private struct ResponseInfo { var summary: String; var size: Int; var sent = 0 }
     private var current: ResponseInfo?
@@ -319,49 +327,61 @@ final class ConnectionHandler: @unchecked Sendable, Loggable {
             if let data, !data.isEmpty {
                 self.resetIdleTimer()
                 self.parser.feed(data)
-                if !self.drain() { return }
             }
             if error != nil {
+                _ = self.drain()
                 self.connection.cancel()
                 return
             }
-            if isComplete {
-                // The client is done sending, not necessarily done reading: whatever is
-                // still going out finishes first, then the connection closes.
-                self.outgoing.append(.close)
-                self.sendNext()
-                return
-            }
-            self.receive()
+            if isComplete { self.received = true }
+            self.advance()
         }
     }
 
-    /// Processes every complete request in the buffer. Returns false once the connection
-    /// is being closed.
-    private func drain() -> Bool {
-        while let event = parser.next() {
+    /// Answers what has arrived, then reads more, unless the client has to catch up first.
+    private func advance() {
+        guard !closed else { return }
+        switch drain() {
+        case .closing: break
+        case .full: paused = true
+        case .needsMore where received:
+            // Whatever is still going out finishes first, then the connection closes.
+            outgoing.append(.close)
+            sendNext()
+        case .needsMore: receive()
+        }
+    }
+
+    private enum Drained { case needsMore, full, closing }
+
+    /// Processes the complete requests in the buffer, until there are none or enough
+    /// is waiting to go out.
+    private func drain() -> Drained {
+        while true {
+            guard queuedBytes < Self.maxQueuedBytes else { return .full }
+            guard let event = parser.next() else { return .needsMore }
             switch event {
             case .needsContinue:
                 enqueue(Data("HTTP/1.1 100 Continue\r\n\r\n".utf8), summary: nil, thenClose: false)
             case .error(let status):
                 let response = HTTPResponse.text(status, HTTPResponse.reason(status))
                 enqueue(response.serialized(keepAlive: false), summary: nil, thenClose: true)
-                return false
+                return .closing
             case .request(let request):
                 let response = handler(request)
                 let keepAlive = request.keepAlive && response.status != 400
                 let client = request.headers["User-Agent"].map { ", \($0)" } ?? ""
                 enqueue(response.serialized(keepAlive: keepAlive),
-                        summary: "\(request.method) \(request.path) (\(remoteAddress)\(client))", thenClose: !keepAlive)
-                if !keepAlive { return false }
+                        summary: "\(request.method.clipped(to: 32)) \(request.path.clipped(to: 1_024)) (\(remoteAddress)\(client.clipped(to: 256)))", thenClose: !keepAlive)
+                if !keepAlive { return .closing }
             }
         }
-        return true
     }
 
     /// Queues a response in pieces, and a close after it if it ends the connection.
     private func enqueue(_ data: Data, summary: String?, thenClose: Bool) {
         if let summary { outgoing.append(.start(ResponseInfo(summary: summary, size: data.count))) }
+        queuedBytes += data.count
         var start = data.startIndex
         while start < data.endIndex {
             let end = data.index(start, offsetBy: Self.sendChunkSize, limitedBy: data.endIndex) ?? data.endIndex
@@ -398,8 +418,13 @@ final class ConnectionHandler: @unchecked Sendable, Loggable {
                     info.sent += piece.count
                     self.current = info.sent >= info.size ? nil : info
                 }
+                self.queuedBytes -= piece.count
                 self.resetIdleTimer()
                 self.sendNext()
+                if self.paused, self.queuedBytes < Self.maxQueuedBytes {
+                    self.paused = false
+                    self.advance()
+                }
             })
         }
     }

@@ -23,6 +23,11 @@ public struct HTTPHeaders: Sendable, Sequence {
         }
     }
 
+    /// Every value given for a header, in order.
+    func values(_ name: String) -> [String] {
+        fields.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }.map(\.value)
+    }
+
     public mutating func add(_ name: String, _ value: String) { fields.append((name: name, value: value)) }
 
     public func makeIterator() -> IndexingIterator<[(name: String, value: String)]> { fields.makeIterator() }
@@ -187,7 +192,9 @@ public struct HTTPRequestParser {
         if buffer.count > limits.maxBodyBytes + limits.maxHeaderBytes + 64 * 1024 { return .error(413) }
         if pending == nil {
             // Skip stray CRLFs between requests (RFC 9112 §2.2).
-            while buffer.starts(with: [13, 10]) { buffer.removeFirst(2); headScanned = 0 }
+            var blank = buffer.startIndex
+            while buffer.endIndex - blank >= 2, buffer[blank] == 13, buffer[blank + 1] == 10 { blank += 2 }
+            if blank != buffer.startIndex { buffer = Data(buffer[blank...]); headScanned = 0 }
             // The last three bytes searched may begin a blank line that is still arriving.
             let searchStart = buffer.startIndex + max(0, headScanned - 3)
             guard let headerEnd = buffer[searchStart...].firstRange(of: Self.blankLine) else {
@@ -198,6 +205,15 @@ public struct HTTPRequestParser {
             guard buffer.distance(from: buffer.startIndex, to: headerEnd.lowerBound) <= limits.maxHeaderBytes else { return .error(431) }
             let headData = buffer[buffer.startIndex..<headerEnd.lowerBound]
             buffer = Data(buffer[headerEnd.upperBound...])
+            // Control characters, a line break on its own above all, mean different things to
+            // different readers, and end up in logs.
+            var previous: UInt8 = 0
+            for byte in headData {
+                if byte == 0x7F || byte < 0x20 && byte != 9 && byte != 13 && byte != 10 { return .error(400) }
+                if (previous == 13) != (byte == 10) { return .error(400) }
+                previous = byte
+            }
+            if previous == 13 { return .error(400) }
             guard let head = String(data: headData, encoding: .utf8) ?? String(data: headData, encoding: .isoLatin1) else {
                 return .error(400)
             }
@@ -208,14 +224,18 @@ public struct HTTPRequestParser {
             var headers = HTTPHeaders()
             for line in lines {
                 guard let colon = line.firstIndex(of: ":") else { return .error(400) }
-                let name = line[line.startIndex..<colon].trimmingCharacters(in: .whitespaces)
-                guard !name.isEmpty, !name.contains(" ") else { return .error(400) }
+                // Space around a name, or a line continuing the one above, is refused (RFC 9112
+                // §5): guessing what was meant could take in the wrong length for the body.
+                let name = String(line[line.startIndex..<colon])
+                guard !name.isEmpty, !name.contains(where: \.isWhitespace) else { return .error(400) }
                 headers.add(name, line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces))
             }
             let request = HTTPRequest(method: String(requestLine[0]).uppercased(), target: String(requestLine[1]),
                                       version: String(requestLine[2]), headers: headers,
                                       remoteAddress: remoteAddress, isSecure: isSecure)
             let mode: BodyMode
+            // Two different answers to where the body ends are no answer.
+            guard Set(headers.values("Content-Length")).count <= 1, headers.values("Transfer-Encoding").count <= 1 else { return .error(400) }
             if let encoding = headers["Transfer-Encoding"]?.lowercased() {
                 // Only chunked on its own: a body under another coding (gzip, chunked) would
                 // otherwise be stored still compressed. RFC 9112 §6.1 answers it with 501.
@@ -223,7 +243,9 @@ public struct HTTPRequestParser {
                 guard headers["Content-Length"] == nil else { return .error(400) }
                 mode = .chunked
             } else if let lengthText = headers["Content-Length"] {
-                guard let length = Int(lengthText.trimmingCharacters(in: .whitespaces)), length >= 0 else { return .error(400) }
+                // Digits only; Int also takes a sign.
+                guard !lengthText.isEmpty, lengthText.utf8.allSatisfy({ (0x30...0x39).contains($0) }) else { return .error(400) }
+                guard let length = Int(lengthText) else { return .error(413) }
                 guard length <= limits.maxBodyBytes else { return .error(413) }
                 mode = .length(length)
             } else {
@@ -299,7 +321,7 @@ public struct HTTPRequestParser {
                 }
                 let sizeLine = String(decoding: line, as: UTF8.self)
                 let sizeText = sizeLine.split(separator: ";").first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
-                guard let size = Int(sizeText, radix: 16), size >= 0 else { return .invalid }
+                guard sizeText.first != "+", let size = Int(sizeText, radix: 16), size >= 0 else { return .invalid }
                 if size == 0 {
                     chunkPhase = .trailers
                     continue

@@ -80,6 +80,12 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             response = try route(request, signedIn: nil, authenticatedUser: &authenticatedUser)
         } catch let error as DAVError {
             response = error.response
+        } catch let error as SQLiteError where error.isConstraint {
+            // Something else changed first, such as the collection being deleted.
+            log("Conflict on \(request.method) \(request.path): \(error)", level: .warning)
+            response = .text(409, "The item or its collection changed at the same time.")
+        } catch let error as StoreError {
+            response = .text(error == .notFound ? 404 : 409, error.description)
         } catch let error as SQLiteError {
             log("Storage error on \(request.method) \(request.path): \(error)", level: .error)
             response = .text(503, "The calendar database is temporarily unavailable.")
@@ -90,8 +96,9 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         if request.method == "HEAD" { response.omitBody = true }
         let elapsed = Int(Date().timeIntervalSince(started) * 1000)
         let userAgent = request.headers["User-Agent"] ?? ""
-        let entry = RequestLogEntry(date: started, method: request.method, path: request.path, status: response.status,
-                                    username: authenticatedUser, client: userAgent, remoteAddress: request.remoteAddress,
+        // Clipped: a header can be tens of thousands of characters, and the list keeps hundreds.
+        let entry = RequestLogEntry(date: started, method: request.method.clipped(to: 32), path: request.path.clipped(to: 1_024), status: response.status,
+                                    username: authenticatedUser, client: userAgent.clipped(to: 256), remoteAddress: request.remoteAddress,
                                     milliseconds: elapsed, bytes: response.body.count,
                                     digest: response.body.count >= RepeatDetector.minimumBytes ? SHA256.hash(data: response.body).description : "")
         // Depth and response size show what a client actually asked for and got, which is
@@ -119,12 +126,20 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         }
     }
 
+    static let maxClients = 500
+
     private func recordClient(user: String, userAgent: String, address: String) {
         guard !userAgent.isEmpty else { return }
-        let parsed = Self.describeClient(userAgent)
-        let record = ClientRecord(username: user, platform: parsed.platform, product: parsed.product,
+        let parsed = Self.describeClient(userAgent.clipped(to: 256))
+        let record = ClientRecord(username: user, platform: parsed.platform.clipped(to: 64), product: parsed.product.clipped(to: 64),
                                   remoteAddress: address, lastSeen: Date())
-        clients.withLock { $0[record.id] = record }
+        clients.withLock { clients in
+            clients[record.id] = record
+            // One that describes itself differently every time would otherwise add up forever.
+            if clients.count > Self.maxClients, let oldest = clients.min(by: { $0.value.lastSeen < $1.value.lastSeen }) {
+                clients[oldest.key] = nil
+            }
+        }
     }
 
     /// Apple user agents look like "iOS/18.6 (22G86) dataaccessd/1.0" or
@@ -184,6 +199,10 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
                 response.headers["Retry-After"] = String(Int(retryAfter.rounded(.up)))
                 return response
             }
+        }
+
+        if !request.body.isEmpty, let encoding = request.headers["Content-Encoding"]?.lowercased(), encoding != "identity" {
+            throw DAVError.status(415, "Compressed request bodies are not supported")
         }
 
         let context = Context(request: request, user: user, rootIsSlash: isRoot)
@@ -326,12 +345,35 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         case props([XMLElementNode])
     }
 
-    private func parsePropRequest(_ element: XMLElementNode?) -> PropRequest {
+    private func parsePropRequest(_ element: XMLElementNode?) throws -> PropRequest {
         guard let element else { return .all(include: []) }
-        if let prop = element.child(NS.dav, "prop") { return .props(prop.children) }
+        if let prop = element.child(NS.dav, "prop") { return .props(try distinct(prop.children)) }
         if element.child(NS.dav, "propname") != nil { return .names }
-        let include = element.child(NS.dav, "include")?.children.map(\.qname) ?? []
+        let include = try distinct(element.child(NS.dav, "include")?.children ?? []).map(\.qname)
         return .all(include: include)
+    }
+
+    /// The most properties one request may name, and the most bytes their names may take up.
+    /// Apple's clients name a few dozen.
+    private static let maxProperties = 256, maxPropertyNameBytes = 32 * 1024
+
+    /// The properties asked for, each once. The answer repeats every one for every item, so a
+    /// long list, or one item's contents asked for a thousand times over, could fill memory.
+    private func distinct(_ elements: [XMLElementNode]) throws -> [XMLElementNode] {
+        var seen = Set<QName>()
+        let unique = elements.filter { seen.insert($0.qname).inserted }
+        guard unique.count <= Self.maxProperties,
+              unique.reduce(0, { $0 + $1.qname.name.utf8.count + $1.qname.namespace.utf8.count }) <= Self.maxPropertyNameBytes else {
+            throw DAVError.status(400, "The request names too many properties")
+        }
+        return unique
+    }
+
+    /// The longest name a new item or collection may have. Clients use a UUID.
+    private static let maxNameBytes = 1_024
+
+    private func requireUsableName(_ name: String) throws {
+        guard name.utf8.count <= Self.maxNameBytes else { throw DAVError.status(403, "The name is too long") }
     }
 
     /// The property names each node reports for allprop and propname.
@@ -654,7 +696,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         if case .object(_, _, _, nil) = node { throw DAVError.status(404, "Not found") }
         let body = try parseBody(context.request)
         if let body, body.qname != QName(NS.dav, "propfind") { throw DAVError.status(400, "Expected DAV:propfind") }
-        let request = parsePropRequest(body)
+        let request = try parsePropRequest(body)
         let depth = context.depth
         if depth != "0" && depth != "1" {
             // Depth: infinity is refused, as RFC 4918 §9.1 permits.
@@ -726,6 +768,8 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         QName(NS.carddav, "max-resource-size"), QName(NS.caldav, "supported-calendar-component-set"),
     ]
 
+    static let maxShortValueBytes = 1_024, maxValueBytes = 1_024 * 1_024
+
     /// Applies set/remove operations atomically (RFC 4918 §9.2): if any fails, none apply.
     private func applyProperties(_ operations: [PropertyOperation], to collection: DAVCollection,
                                  allowComponentSet: Bool = false) throws -> [(QName, Int)] {
@@ -743,11 +787,16 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             if name == QName(NS.caldav, "supported-calendar-component-set"), allowComponentSet, isCalendar, let element {
                 let components = element.children(NS.caldav, "comp").compactMap { $0.attributes["name"]?.uppercased() }
                     .filter { ICalendar.objectComponents.contains($0) }
+                    .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
                 if components.isEmpty { results.append((name, 403)) } else { update.components = components; results.append((name, 200)) }
                 continue
             }
             if Self.protectedProperties.contains(name) { results.append((name, 403)); continue }
             let text = element?.trimmedText ?? ""
+            // Sent to every device with each listing, so nothing without limit: a name or color
+            // past any real one's length, or a value past any real setting's.
+            let isShort = [QName(NS.dav, "displayname"), QName(NS.apple, "calendar-color"), QName(NS.apple, "calendar-order")].contains(name)
+            guard (element?.text.utf8.count ?? 0) <= (isShort ? Self.maxShortValueBytes : Self.maxValueBytes) else { results.append((name, 403)); continue }
             switch (name.namespace, name.name) {
             case (NS.dav, "displayname"): update.displayName = text
             case (NS.caldav, "calendar-description") where isCalendar: update.description = text
@@ -755,7 +804,10 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             case (NS.caldav, "calendar-timezone") where isCalendar: update.timezone = element?.text ?? ""
             case (NS.apple, "calendar-color") where isCalendar: update.color = text
             case (NS.apple, "calendar-order") where isCalendar: update.order = Int(text) ?? 0
-            default: dead.append((name, element.map(\.innerXML)))
+            default:
+                guard let element else { dead.append((name, nil)); break }
+                guard let xml = element.innerXML(limit: Self.maxValueBytes) else { results.append((name, 403)); continue }
+                dead.append((name, xml))
             }
             results.append((name, 200))
         }
@@ -769,6 +821,12 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             else { try store.updateCollection(collection.id, update) }
             for (name, xml) in dead {
                 try store.setDeadProperty(of: collection, namespace: name.namespace, name: name.name, xml: xml)
+            }
+            if dead.contains(where: { $0.1 != nil }) {
+                let kept = try store.deadProperties(of: collection)
+                guard kept.count <= Self.maxProperties, kept.reduce(0, { $0 + $1.xml.utf8.count }) <= 4 * Self.maxValueBytes else {
+                    throw DAVError.status(403, "The collection has too many custom properties")
+                }
             }
         }
         return results
@@ -785,6 +843,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         case .object:
             throw DAVError.status(403, "Collections can only be created in a calendar or address book home")
         }
+        try requireUsableName(uri)
         let body = try parseBody(context.request)
         let setProps = body?.child(NS.dav, "set")?.child(NS.dav, "prop")?.children ?? []
         var kind = defaultKind
@@ -878,6 +937,9 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         }
         try requireEditing(collection)
         let request = context.request
+        if existing == nil { try requireUsableName(name) }
+        // Only part of an item, which stored as the whole would destroy it (RFC 9110 §14.5).
+        guard request.headers["Content-Range"] == nil else { throw DAVError.status(400, "Partial updates are not supported") }
         let data = request.body
         if data.count > maxResourceSize {
             throw DAVError.precondition(403, QName(collection.kind == .calendar ? NS.caldav : NS.carddav, "max-resource-size"),
@@ -986,8 +1048,9 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         try requireEditing(source)
         try requireEditing(targetCollection)
         guard targetCollection.kind == source.kind else { throw DAVError.status(403, "Cannot move between calendars and address books") }
+        if existing == nil { try requireUsableName(targetName) }
         // RFC 4918 §9.9.4: source and destination may not be the same resource.
-        if targetCollection.id == source.id && targetName == name { throw DAVError.status(403, "Source and destination are the same") }
+        if targetCollection.id == source.id && targetName.isIdentical(to: name) { throw DAVError.status(403, "Source and destination are the same") }
         let overwrite = (context.request.headers["Overwrite"] ?? "T").uppercased() != "F"
         if existing != nil && !overwrite { throw DAVError.status(412, "Destination exists") }
         if source.kind == .calendar, !targetCollection.components.contains(resource.component) {
@@ -1033,11 +1096,14 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
     }
 
     private func multiget(_ node: Node, _ body: XMLElementNode, _ context: Context) throws -> HTTPResponse {
-        let request = parsePropRequest(body)
+        let request = try parsePropRequest(body)
         let hrefs = body.children(NS.dav, "href").map(\.trimmedText)
+        // Each once: the same item can be named over and over, in any number of spellings.
+        var asked = Set<String>(), answered = Set<Int64>()
         return try multistatus { writer in
-            for href in hrefs {
-                if let target = try resolveHref(href, context), case .object(_, _, _, .some) = target {
+            for href in hrefs where asked.insert(href).inserted {
+                if let target = try resolveHref(href, context), case .object(_, _, _, let resource?) = target {
+                    guard answered.insert(resource.id).inserted else { continue }
                     writeResponse(&writer, node: target, request: request, context: context)
                 } else {
                     writeStatusResponse(&writer, href: href, status: 404)
@@ -1113,6 +1179,18 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             compFilters: element.children(NS.caldav, "comp-filter").map(parseCompFilter))
     }
 
+    /// Refuses a filter with an absurd number of conditions: each is tried on every item, so
+    /// one could keep a processor busy for hours.
+    private func requireReasonable(_ filter: XMLElementNode?, _ condition: QName) throws {
+        guard let filter else { return }
+        var count = 0, pending = [filter]
+        while let next = pending.popLast() {
+            count += next.children.count
+            guard count <= 1_000 else { throw DAVError.precondition(403, condition, "The filter has too many conditions") }
+            pending += next.children
+        }
+    }
+
     private func textMatches(_ value: String, _ match: TextMatch) -> Bool {
         let result = VCard.textMatches(ContentLineParser.unescapeText(value), match.text, match.matchType)
         return match.negate ? !result : result
@@ -1152,7 +1230,8 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
     }
 
     private func calendarQuery(_ node: Node, _ body: XMLElementNode, _ context: Context) throws -> HTTPResponse {
-        let request = parsePropRequest(body)
+        let request = try parsePropRequest(body)
+        try requireReasonable(body.child(NS.caldav, "filter"), QName(NS.caldav, "valid-filter"))
         guard let filterElement = body.child(NS.caldav, "filter"),
               let rootElement = filterElement.child(NS.caldav, "comp-filter") else {
             throw DAVError.precondition(403, QName(NS.caldav, "valid-filter"), "calendar-query needs a filter")
@@ -1220,7 +1299,8 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
     }
 
     private func addressBookQuery(_ node: Node, _ body: XMLElementNode, _ context: Context) throws -> HTTPResponse {
-        let request = parsePropRequest(body)
+        let request = try parsePropRequest(body)
+        try requireReasonable(body.child(NS.carddav, "filter"), QName(NS.carddav, "supported-filter"))
         let filterElement = body.child(NS.carddav, "filter")
         let testAll = (filterElement?.attributes["test"] ?? "anyof").lowercased() == "allof"
         let filters = filterElement?.children(NS.carddav, "prop-filter").map { parsePropFilter($0, ns: NS.carddav) } ?? []
@@ -1272,43 +1352,37 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         if let level = body.child(NS.dav, "sync-level")?.trimmedText, level != "1" {
             throw DAVError.precondition(403, QName(NS.dav, "supported-report"), "Only sync-level 1 is supported")
         }
-        let request = parsePropRequest(body)
+        let request = try parsePropRequest(body)
         let tokenText = body.child(NS.dav, "sync-token")?.trimmedText ?? ""
-        var changed: [String]
-        var deleted: [String] = []
+        // Kept in lists, not looked up by name: two names can be equal as text ("é" written
+        // two ways) and still be different items, and one would be sent as the other.
+        var present: [DAVResource] = []
+        var gone: [String] = []
         let newToken: Int64
-        var resources: [String: DAVResource] = [:]
         if tokenText.isEmpty {
-            let all = try members(of: collection, withContents: needsContents(request))
-            changed = all.map(\.uri)
-            resources = Dictionary(all.map { ($0.uri, $0) }, uniquingKeysWith: { a, _ in a })
+            present = try members(of: collection, withContents: needsContents(request))
             newToken = collection.syncToken
         } else {
             guard let since = tokenCounter(tokenText, for: collection),
                   let changes = try store.changes(collectionID: collection.id, since: since) else {
                 throw DAVError.precondition(403, QName(NS.dav, "valid-sync-token"), nil)
             }
-            changed = changes.changed
-            deleted = changes.deleted
             newToken = changes.newToken
             // Only what changed is read: an incremental sync of one edited event shouldn't
             // load every event and contact photo in the collection.
             let withContents = needsContents(request)
-            for uri in Set(changed + deleted) {
-                if let resource = try store.resource(collectionID: collection.id, uri: uri, withContents: withContents) { resources[uri] = resource }
+            for uri in changes.changed + changes.deleted {
+                if let resource = try store.resource(collectionID: collection.id, uri: uri, withContents: withContents) { present.append(resource) }
+                else { gone.append(uri) }
             }
         }
         var updatedCollection = collection
         updatedCollection.syncToken = newToken
         return multistatus { writer in
-            for uri in changed {
-                if let resource = resources[uri] {
-                    writeResponse(&writer, node: .object(user, collection, uri, resource), request: request, context: context)
-                } else {
-                    writeStatusResponse(&writer, href: Self.objectPath(user, collection, uri), status: 404)
-                }
+            for resource in present {
+                writeResponse(&writer, node: .object(user, collection, resource.uri, resource), request: request, context: context)
             }
-            for uri in deleted where resources[uri] == nil {
+            for uri in gone {
                 writeStatusResponse(&writer, href: Self.objectPath(user, collection, uri), status: 404)
             }
             writer.element(QName(NS.dav, "sync-token"), text: syncToken(updatedCollection))
@@ -1318,16 +1392,21 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
     // expand-property (RFC 3253 §3.8), as Apple's clients use it on principals: the
     // requested properties are returned, and href-valued ones are expanded one level.
     private func expandProperty(_ node: Node, _ body: XMLElementNode, _ context: Context) throws -> HTTPResponse {
-        let requested = body.children(NS.dav, "property")
+        func distinctNames(_ properties: [XMLElementNode]) throws -> [(name: QName, element: XMLElementNode)] {
+            var seen = Set<QName>()
+            let named = properties.map { (name: QName($0.attributes["namespace"] ?? NS.dav, $0.attributes["name"] ?? ""), element: $0) }
+                // Written back as an element name, so it must be one.
+                .filter { $0.name.hasWritableName && $0.name.namespace.utf8.count <= XMLRequestParser.maxNamespaceBytes && seen.insert($0.name).inserted }
+            guard named.count <= Self.maxProperties else { throw DAVError.status(400, "The request names too many properties") }
+            return named
+        }
+        let requested = try distinctNames(body.children(NS.dav, "property"))
         return try multistatus { writer in
             writer.open(QName(NS.dav, "response"))
             writer.href(path(of: node, context))
             var found: [(QName, String)] = []
             var missing: [QName] = []
-            for property in requested {
-                let name = QName(property.attributes["namespace"] ?? NS.dav, property.attributes["name"] ?? "")
-                // Written back as an element name, so it must be one.
-                guard name.hasWritableName else { continue }
+            for (name, property) in requested {
                 guard let value = propertyValue(name, node: node, context: context) else { missing.append(name); continue }
                 let nested = property.children(NS.dav, "property")
                 if nested.isEmpty {
@@ -1339,9 +1418,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
                 var inner = XMLWriter()
                 for href in hrefs {
                     guard let target = try resolveHref(href, context) else { continue }
-                    let props = nested.map { QName($0.attributes["namespace"] ?? NS.dav, $0.attributes["name"] ?? "") }
-                        .filter(\.hasWritableName)
-                    let fakeProps = props.map { qname -> XMLElementNode in XMLElementNode(qname: qname) }
+                    let fakeProps = try distinctNames(nested).map { XMLElementNode(qname: $0.name) }
                     writeResponse(&inner, node: target, request: .props(fakeProps), context: context)
                 }
                 found.append((name, inner.output.replacingOccurrences(of: "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n", with: "")))

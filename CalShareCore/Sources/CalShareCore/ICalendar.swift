@@ -49,7 +49,9 @@ public enum ICalendar {
 
     public static func validate(_ data: Data) throws(CalendarValidationError) -> CalendarObjectInfo {
         guard let text = String(data: data, encoding: .utf8) else { throw .unparseable("not UTF-8") }
-        let calendar = try parseCalendar(text)
+        var calendar = try parseCalendar(text)
+        // Judged as devices will get it, too: a line can lose its whole name on the way.
+        if let delivered = XMLEscape.delivered(text) { calendar = try parseCalendar(delivered) }
         let components = calendar.children.filter { objectComponents.contains($0.name) }
         guard let firstComponent = components.first else { throw .noComponents }
         guard components.allSatisfy({ $0.name == firstComponent.name }) else { throw .mixedComponents }
@@ -135,7 +137,8 @@ public enum ICalendar {
                 lastDate = max(lastDate, parsed.date.addingTimeInterval(length + slack + 50_400))
             }
         }
-        return (firstDate, unbounded ? nil : lastDate)
+        // One said to end before it starts still shows where it starts, rather than nowhere.
+        return (firstDate, unbounded ? nil : max(firstDate, lastDate))
     }
 
     private static func monthAndDay(_ property: ContentProperty) -> (month: Int, day: Int)? {
@@ -177,20 +180,21 @@ public enum ICalendar {
         let every = Double(interval)
         var rules = Set(parts.keys.filter { $0.hasPrefix("BY") })
         func values(_ name: String) -> [Substring] { (parts[name] ?? "").uppercased().split(separator: ",").map { $0 } }
+        /// Any whole number a client cares to write, so compared by `magnitude`: `abs` traps on the lowest.
         func numbers(_ name: String) -> [Int] { values(name).compactMap { Int($0) } }
         if rules.remove("BYSETPOS") != nil {
             // The first or last of a set that's never empty always exists.
-            guard !rules.isEmpty, numbers("BYSETPOS").contains(where: { abs($0) == 1 }) else { return nil }
+            guard !rules.isEmpty, numbers("BYSETPOS").contains(where: { $0.magnitude == 1 }) else { return nil }
         }
         /// Whether some listed weekday comes in every period: any (MO), or up to the `most`th (2MO, -1FR).
         func hasWeekday(upTo most: Int) -> Bool {
             values("BYDAY").contains { value in
                 guard weekdays.contains(value.suffix(2)) else { return false }
                 let ordinal = value.dropLast(2)
-                return ordinal.isEmpty || Int(ordinal).map { (1...most).contains(abs($0)) } ?? false
+                return ordinal.isEmpty || Int(ordinal).map { (1...UInt(most)).contains($0.magnitude) } ?? false
             }
         }
-        let hasMonthDay = numbers("BYMONTHDAY").contains { (1...28).contains(abs($0)) }
+        let hasMonthDay = numbers("BYMONTHDAY").contains { (1...28).contains($0.magnitude) }
         let hasMonth = numbers("BYMONTH").contains { (1...12).contains($0) }
         let startDayIsInEveryMonth = startDay.map { $0.day <= 28 } ?? false
         switch (parts["FREQ"]?.uppercased(), rules) {
@@ -238,7 +242,8 @@ public enum ICalendar {
             default: return nil
             }
         }
-        return number.isEmpty ? sign * total : nil
+        // Enough digits make it infinite.
+        return number.isEmpty && total.isFinite ? sign * total : nil
     }
 
     // MARK: Export

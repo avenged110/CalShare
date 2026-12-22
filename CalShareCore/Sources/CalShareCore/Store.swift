@@ -118,7 +118,7 @@ public enum StoreError: Error, Equatable, CustomStringConvertible {
 
 public final class Store: @unchecked Sendable {
     public let db: SQLiteConnection
-    public static let schemaVersion = 5
+    public static let schemaVersion = 6
     /// Notified (on an arbitrary queue) after every committed change, for the dashboard.
     public let onChange = Locked<(@Sendable () -> Void)?>(nil)
 
@@ -259,6 +259,10 @@ public final class Store: @unchecked Sendable {
                 // reads the collection's whole log, so writes slow down as it grows.
                 try db.execute("CREATE INDEX IF NOT EXISTS changes_uri ON changes(collection_id, uri);")
                 try recomputeOccurrences()
+            }
+            if version < 6 {
+                // Events said to end before they start were left out of every limited range.
+                try db.execute("UPDATE resources SET last_occurrence = first_occurrence WHERE last_occurrence < first_occurrence;")
             }
             try db.execute("PRAGMA user_version = \(Self.schemaVersion)")
         }
@@ -760,13 +764,13 @@ public final class Store: @unchecked Sendable {
         let result: Bool? = try db.transaction {
             guard let resource = try resource(collectionID: source, uri: uri) else { return nil }
             // Moving onto itself would delete the resource below; it is a no-op instead.
-            if source == target && uri == newURI { return false }
+            if source == target && uri.isIdentical(to: newURI) { return false }
             let existing = try self.resource(collectionID: target, uri: newURI)
             if existing != nil && !overwrite { return false }
             if !resource.uid.isEmpty,
                let clash = try db.queryOne("SELECT uri FROM resources WHERE collection_id = ? AND uid = ? AND uri != ?",
                                            [.int(target), .text(resource.uid), .text(newURI)]),
-               !(source == target && clash.string("uri") == uri) {
+               !(source == target && clash.string("uri").isIdentical(to: uri)) {
                 throw StoreError.uidConflict(existingURI: clash.string("uri"))
             }
             try db.run("DELETE FROM resources WHERE collection_id = ? AND uri = ?", [.int(target), .text(newURI)])

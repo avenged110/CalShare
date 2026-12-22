@@ -196,10 +196,15 @@ public enum ContentLineParser {
         func write(_ component: ContentComponent) {
             emit("BEGIN:\(component.name)")
             for property in component.properties {
-                var line = (property.group.map { $0 + "." } ?? "") + property.name
+                // A name that starts with a space would join its line onto the one before.
+                var line = ((property.group.map { $0 + "." } ?? "") + property.name).trimmingCharacters(in: .whitespaces)
+                if line.isEmpty { continue }
                 for (name, values) in property.parameters.sorted(by: { $0.key < $1.key }) {
-                    let rendered = values.map { value in
-                        value.unicodeScalars.contains(where: { ",;:".unicodeScalars.contains($0) }) ? "\"\(value)\"" : value
+                    let rendered = values.map { original in
+                        // No parameter can hold a double quote (RFC 5545 §3.2). Written as it
+                        // came, it would swallow what follows and make the whole file unreadable.
+                        let value = original.replacingOccurrences(of: "\"", with: "'")
+                        return value.unicodeScalars.contains(where: { ",;:".unicodeScalars.contains($0) }) ? "\"\(value)\"" : value
                     }
                     line += ";\(name)=" + rendered.joined(separator: ",")
                 }

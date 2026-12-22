@@ -48,10 +48,64 @@ public final class XMLElementNode: @unchecked Sendable {
     public var attributes: [String: String] = [:]
     public var children: [XMLElementNode] = []
     public var text = ""
-    /// The element's content re-serialized, for storing dead properties verbatim.
-    public var innerXML = ""
+    /// The element's text and children, in the order they came.
+    fileprivate enum Content { case text(String), element(XMLElementNode) }
+    fileprivate var content: [Content] = []
+    /// What the prefixes its attributes use stand for.
+    fileprivate var attributePrefixes: [String: String] = [:]
 
     init(qname: QName) { self.qname = qname }
+
+    /// The element's content re-serialized, for storing dead properties verbatim.
+    public var innerXML: String { innerXML(limit: .max) ?? "" }
+
+    /// The same, or nil once it passes `limit` bytes. Made only when asked for: each element
+    /// declares its namespace again, so a small body can write out as an enormous one.
+    public func innerXML(limit: Int) -> String? {
+        var out = ""
+        return write(into: &out, limit: limit) ? out : nil
+    }
+
+    private func write(into out: inout String, limit: Int) -> Bool {
+        for piece in content {
+            switch piece {
+            case .text(let text): out += XMLEscape.text(text)
+            case .element(let node):
+                out += "<\(node.qname.name) xmlns=\"\(XMLEscape.text(node.qname.namespace))\""
+                for (name, value) in node.attributes.sorted(by: { $0.key < $1.key }) {
+                    // One whose prefix was never declared would make what's stored unreadable.
+                    if let prefix = Self.prefix(of: name), prefix != "xml", node.attributePrefixes[prefix] == nil { continue }
+                    out += " \(name)=\"\(XMLEscape.text(value))\""
+                }
+                // A stored property leaves the document that declared its attributes' prefixes,
+                // so each is declared again where it's used.
+                for (prefix, namespace) in node.attributePrefixes.sorted(by: { $0.key < $1.key }) {
+                    out += " xmlns:\(prefix)=\"\(XMLEscape.text(namespace))\""
+                }
+                out += ">"
+                guard out.utf8.count <= limit, node.write(into: &out, limit: limit) else { return false }
+                out += "</\(node.qname.name)>"
+            }
+            if out.utf8.count > limit { return false }
+        }
+        return true
+    }
+
+    fileprivate static func prefix(of attribute: String) -> String? {
+        attribute.contains(":") ? String(attribute.prefix { $0 != ":" }) : nil
+    }
+
+    fileprivate func append(_ string: String) {
+        text += string
+        // Text comes in many small pieces, so it's joined up as it arrives.
+        if case .text(var last)? = content.last {
+            content.removeLast()
+            last += string
+            content.append(.text(last))
+        } else {
+            content.append(.text(string))
+        }
+    }
 
     public func child(_ namespace: String, _ name: String) -> XMLElementNode? {
         children.first { $0.qname == QName(namespace, name) }
@@ -64,9 +118,14 @@ public final class XMLElementNode: @unchecked Sendable {
     public var trimmedText: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
-public enum XMLParseError: Error { case doctypeNotAllowed, malformed(String), tooDeep }
+public enum XMLParseError: Error { case doctypeNotAllowed, malformed(String), tooDeep, tooLarge }
 
 public enum XMLRequestParser {
+    /// Far more than any client sends; a request naming every item in a huge collection fits.
+    static let maxElements = 250_000
+    /// Namespaces are repeated for every element that uses one.
+    static let maxNamespaceBytes = 1_024
+
     public static func parse(_ data: Data) throws -> XMLElementNode {
         // Refuse DTDs: no entity declarations means no billion-laughs and no XXE. The byte
         // search only sees UTF-8, so a body in any other encoding (UTF-16 or UTF-32, which
@@ -88,6 +147,7 @@ public enum XMLRequestParser {
             guard parser.parse(), !delegate.sawDeclaration, let root = delegate.root else {
                 if delegate.sawDeclaration { throw XMLParseError.doctypeNotAllowed }
                 if delegate.tooDeep { throw XMLParseError.tooDeep }
+                if delegate.tooLarge { throw XMLParseError.tooLarge }
                 throw XMLParseError.malformed(parser.parserError?.localizedDescription ?? "unknown")
             }
             return root
@@ -98,6 +158,10 @@ public enum XMLRequestParser {
         var root: XMLElementNode?
         var stack: [XMLElementNode] = []
         var tooDeep = false
+        var tooLarge = false
+        private var elementCount = 0
+        /// One copy of each namespace, however many elements use it.
+        private var namespaces: [String: String] = [:]
         /// What each prefix stands for, innermost last, for attributes that use one.
         private var prefixes: [String: [String]] = [:]
         /// Set by any DTD content: a request body never needs one.
@@ -120,41 +184,46 @@ public enum XMLRequestParser {
         }
 
         func parser(_ parser: XMLParser, didStartMappingPrefix prefix: String, toURI namespaceURI: String) {
+            guard namespaceURI.utf8.count <= XMLRequestParser.maxNamespaceBytes else { tooLarge = true; parser.abortParsing(); return }
             prefixes[prefix, default: []].append(namespaceURI)
         }
         func parser(_ parser: XMLParser, didEndMappingPrefix prefix: String) { _ = prefixes[prefix]?.popLast() }
 
         func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                     qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
-            guard !sawDeclaration else { return }
+            guard !sawDeclaration, !tooLarge, !tooDeep else { return }
             guard stack.count < 64 else { tooDeep = true; parser.abortParsing(); return }
-            let node = XMLElementNode(qname: QName(namespaceURI ?? "", elementName))
+            elementCount += 1
+            // A second colon isn't allowed in a name, and couldn't be written back out.
+            guard elementCount <= XMLRequestParser.maxElements, !elementName.contains(":") else { tooLarge = true; parser.abortParsing(); return }
+            let uri = namespaceURI ?? ""
+            let namespace = namespaces[uri] ?? uri
+            if namespaces[uri] == nil { namespaces[uri] = uri }
+            let node = XMLElementNode(qname: QName(namespace, elementName))
             node.attributes = attributeDict
-            var attributes = attributeDict.sorted { $0.key < $1.key }.map { " \($0.key)=\"\(XMLEscape.text($0.value))\"" }.joined()
-            // A stored property leaves the document that declared its attributes' prefixes, so
-            // each is declared again where it's used.
-            for prefix in Set(attributeDict.keys.compactMap { $0.contains(":") ? $0.prefix { $0 != ":" } : nil }).sorted() where prefix != "xml" {
-                if let namespace = prefixes[String(prefix)]?.last { attributes += " xmlns:\(prefix)=\"\(XMLEscape.text(namespace))\"" }
+            for name in attributeDict.keys {
+                if let prefix = XMLElementNode.prefix(of: name), prefix != "xml", let namespace = prefixes[prefix]?.last { node.attributePrefixes[prefix] = namespace }
             }
-            for ancestor in stack { ancestor.innerXML += "<\(elementName) xmlns=\"\(XMLEscape.text(namespaceURI ?? ""))\"\(attributes)>" }
-            if let parent = stack.last { parent.children.append(node) } else { root = node }
+            if let parent = stack.last {
+                parent.children.append(node)
+                parent.content.append(.element(node))
+            } else {
+                root = node
+            }
             stack.append(node)
         }
 
         func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
-            stack.removeLast()
-            for ancestor in stack { ancestor.innerXML += "</\(elementName)>" }
+            // After an abort, the end of an element that was never added can still arrive.
+            _ = stack.popLast()
         }
 
         func parser(_ parser: XMLParser, foundCharacters string: String) {
-            stack.last?.text += string
-            for node in stack { node.innerXML += XMLEscape.text(string) }
+            stack.last?.append(string)
         }
 
         func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
-            let string = String(decoding: CDATABlock, as: UTF8.self)
-            stack.last?.text += string
-            for node in stack { node.innerXML += XMLEscape.text(string) }
+            stack.last?.append(String(decoding: CDATABlock, as: UTF8.self))
         }
     }
 }

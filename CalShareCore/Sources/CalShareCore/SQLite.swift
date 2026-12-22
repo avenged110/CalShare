@@ -20,6 +20,10 @@ public struct SQLiteError: Error, CustomStringConvertible {
         return primary == SQLITE_CORRUPT || primary == SQLITE_NOTADB
     }
 
+    /// True when the change breaks a rule of the database, such as an item saved into a
+    /// collection that was just deleted: a conflict, not a fault in the database.
+    public var isConstraint: Bool { code & 0xFF == SQLITE_CONSTRAINT }
+
     /// True when the disk couldn't give the file back.
     public var isReadFailure: Bool { code & 0xFF == SQLITE_IOERR }
 }
@@ -222,7 +226,10 @@ public struct SQLRow: Sendable {
             case .null: result = unsafe sqlite3_bind_null(statement, index)
             case .int(let value): result = unsafe sqlite3_bind_int64(statement, index, value)
             case .double(let value): result = unsafe sqlite3_bind_double(statement, index, value)
-            case .text(let value): result = unsafe sqlite3_bind_text(statement, index, value, -1, Self.transient)
+            case .text(let value):
+                // By length, so text holding a NUL isn't cut short there: two UIDs that differ
+                // only after one would count as the same.
+                result = unsafe sqlite3_bind_text(statement, index, value, Int32(clamping: value.utf8.count), Self.transient)
             case .blob(let data) where data.isEmpty:
                 // An empty buffer has no base address, and binding a nil pointer binds NULL.
                 result = unsafe sqlite3_bind_zeroblob(statement, index, 0)
@@ -242,7 +249,8 @@ public struct SQLRow: Sendable {
         case SQLITE_FLOAT: return .double(unsafe sqlite3_column_double(statement, index))
         case SQLITE_TEXT:
             guard let text = unsafe sqlite3_column_text(statement, index) else { return .text("") }
-            return .text(unsafe String(cString: text))
+            let count = Int(unsafe sqlite3_column_bytes(statement, index))
+            return .text(unsafe String(decoding: UnsafeBufferPointer(start: text, count: count), as: UTF8.self))
         case SQLITE_BLOB:
             let count = Int(unsafe sqlite3_column_bytes(statement, index))
             guard count > 0, let bytes = unsafe sqlite3_column_blob(statement, index) else { return .blob(Data()) }
