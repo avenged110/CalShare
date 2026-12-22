@@ -47,7 +47,7 @@ struct AccountsView: View {
         let shares = account.collections.contains { !$0.shares.isEmpty }
         model.present(.confirm(
             "Delete the Account “\(account.username)”?",
-            "All of its calendars, reminders, and contacts will be removed from this server\(shares ? ", including from the accounts it shares them with" : ""). A backup is taken first, and devices keep their local copies until they next sync.",
+            "All of its calendars, reminders, and contacts will be removed from this server\(shares ? ", including from the accounts it shares them with" : ""). A backup is taken first. Devices signed in to it stop syncing, but keep their copies until the CalShare profile or account is removed from them.",
             action: "Delete Account", role: .destructive) { [model] in
                 Task { _ = await model.run("Couldn't Delete the Account") { [supervisor = model.supervisor] in try supervisor.deleteAccount(account.username) } }
             })
@@ -426,7 +426,7 @@ struct PasswordRevealSheet: View {
         SheetChrome(reveal.isNew ? "Account Created" : "Password Changed", height: nil) {
             VStack(alignment: .leading, spacing: 14) {
                 Text(reveal.isNew
-                     ? "Each device asks for this password once, when CalShare is being set up on it. Keep it somewhere safe, such as a password manager."
+                     ? "Each device asks for this password when CalShare is being set up on it. Keep it somewhere safe, such as a password manager."
                      : "Devices already configured will ask for the new password the next time they sync.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

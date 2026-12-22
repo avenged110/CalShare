@@ -12,7 +12,7 @@ enum SharedText {
     // Settings and the setup assistant's last step.
     static let openAtLogin = "Launch at login"
     static let keepAwake = "Prevent this Mac from sleeping"
-    static let awakeNote = "Devices can only sync with the server while this Mac is awake."
+    static let awakeNote = "Devices can only sync with the server while this Mac is awake. Closing a MacBook's lid or choosing Sleep can still put it to sleep."
     static let loginNote = "Devices can only sync with the server while CalShare is running."
 
     // Menus, the menu bar item and pages.

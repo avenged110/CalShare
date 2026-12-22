@@ -56,6 +56,23 @@ public final class HTTPServer: @unchecked Sendable, Loggable {
 
     public var isSecure: Bool { identity != nil }
 
+    /// The requests being answered right now, and since when.
+    private let answering = Locked<[ObjectIdentifier: (since: Date, request: String)]>([:])
+
+    /// Requests that have been waiting for an answer longer than `interval`. One that never
+    /// finishes is never logged either, so this is the only place it shows.
+    func overdueRequests(after interval: TimeInterval) -> [(since: Date, request: String)] {
+        let limit = Date().addingTimeInterval(-interval)
+        return answering.current.values.filter { $0.since < limit }
+    }
+
+    fileprivate func answer(_ request: HTTPRequest, for connection: ConnectionHandler) -> HTTPResponse {
+        let id = ObjectIdentifier(connection)
+        answering.withLock { $0[id] = (Date(), "\(request.method.clipped(to: 32)) \(request.path.clipped(to: 1_024)) from \(connection.remoteAddress)") }
+        defer { _ = answering.withLock { $0.removeValue(forKey: id) } }
+        return handler(request)
+    }
+
     public var connectionCount: Int { connections.withLock { $0.count } }
 
     private func setState(_ new: State) {
@@ -368,7 +385,7 @@ final class ConnectionHandler: @unchecked Sendable, Loggable {
                 enqueue(response.serialized(keepAlive: false), summary: nil, thenClose: true)
                 return .closing
             case .request(let request):
-                let response = handler(request)
+                let response = server?.answer(request, for: self) ?? handler(request)
                 let keepAlive = request.keepAlive && response.status != 400
                 let client = request.headers["User-Agent"].map { ", \($0)" } ?? ""
                 enqueue(response.serialized(keepAlive: keepAlive),

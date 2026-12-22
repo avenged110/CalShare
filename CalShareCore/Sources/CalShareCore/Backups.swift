@@ -35,8 +35,15 @@ public final class BackupManager: @unchecked Sendable, Loggable {
         return formatter
     }()
 
-    public func list() -> [BackupRecord] {
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+    public func list() -> [BackupRecord] { (try? records()) ?? [] }
+
+    /// As `list`, but throws when the folder is there and can't be read, which must not be
+    /// taken for having no backups.
+    func records() throws -> [BackupRecord] {
+        let files: [URL]
+        do {
+            files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])
+        } catch CocoaError.fileReadNoSuchFile { return [] }
         return files.compactMap { url -> BackupRecord? in
             // CalShare-<kind>-<yyyyMMdd-HHmmss>.sqlite
             let name = url.deletingPathExtension().lastPathComponent
@@ -66,14 +73,20 @@ public final class BackupManager: @unchecked Sendable, Loggable {
             url = directory.appendingPathComponent("CalShare-\(kind)-\(Self.stampFormatter.string(from: date)).sqlite")
         }
         let partial = url.appendingPathExtension("partial")
-        try? FileManager.default.removeItem(at: partial)
-        try store.db.backup(to: partial)
+        // The folder can have been deleted since launch.
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        removeUnfinished()
+        do { try store.db.backup(to: partial) } catch {
+            // Left behind, one after another would fill a disk that's already short of room.
+            removeUnfinished()
+            throw error
+        }
         let verified = Self.verify(partial)
         // Opening the copy to verify it leaves SQLite's shared-memory file beside it.
         Self.removeSidecars(of: partial)
         guard verified else {
             try? FileManager.default.removeItem(at: partial)
-            throw SQLiteError(code: 11, message: "The backup failed verification")
+            throw FailedVerification()
         }
         try FileManager.default.moveItem(at: partial, to: url)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
@@ -82,15 +95,32 @@ public final class BackupManager: @unchecked Sendable, Loggable {
         return BackupRecord(url: url, date: date, size: size, kind: kind)
     }
 
+    /// The copy isn't sound, which usually means what it was copied from isn't.
+    struct FailedVerification: Error, CustomStringConvertible {
+        var description: String { "The backup failed verification" }
+    }
+
+    /// `unreadable`: it couldn't be looked at just now, which says nothing about it.
+    enum Verdict { case good, damaged, unreadable }
+
     /// True if the file opens as a CalShare database and passes an integrity check.
-    public static func verify(_ url: URL) -> Bool {
-        guard let connection = try? SQLiteConnection(url: url, readOnly: true) else { return false }
-        defer { connection.close() }
-        guard (try? connection.queryOne("PRAGMA integrity_check"))?.string("integrity_check") == "ok" else { return false }
-        // Every table since the first version, so another application's database, or part of
-        // one, never replaces the real one.
-        return ["users", "collections", "resources", "changes", "dead_properties"].allSatisfy {
-            (try? connection.queryOne("SELECT COUNT(*) AS n FROM \($0)")) != nil
+    public static func verify(_ url: URL) -> Bool { verdict(on: url) == .good }
+
+    static func verdict(on url: URL) -> Verdict {
+        do {
+            let connection = try SQLiteConnection(url: url, readOnly: true)
+            defer { connection.close() }
+            guard try connection.queryOne("PRAGMA integrity_check")?.string("integrity_check") == "ok" else { return .damaged }
+            // Every table since the first version, so another application's database, or part
+            // of one, never replaces the real one.
+            for table in ["users", "collections", "resources", "changes", "dead_properties"] {
+                _ = try connection.queryOne("SELECT COUNT(*) AS n FROM \(table)")
+            }
+            return .good
+        } catch let error as SQLiteError where error.isCorruption || error.code & 0xFF == 1 {
+            return .damaged   // 1: a table isn't there.
+        } catch {
+            return .unreadable
         }
     }
 
@@ -112,16 +142,20 @@ public final class BackupManager: @unchecked Sendable, Loggable {
             keep.formUnion(records.filter { $0.kind == kind }.prefix(10).map(\.url))
         }
         if let newest = records.first { keep.insert(newest.url) }
-        // Unfinished copies, from quitting partway, and sidecars that earlier versions left
-        // behind after verifying. Backups are made one at a time, so none is in use here.
-        let strays = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        for stray in strays where stray.pathExtension == "partial" || stray.lastPathComponent.hasSuffix(".partial-shm") || stray.lastPathComponent.hasSuffix(".partial-wal") {
-            try? FileManager.default.removeItem(at: stray)
-        }
+        removeUnfinished()
         for record in records where !keep.contains(record.url) {
             try? FileManager.default.removeItem(at: record.url)
             Self.removeSidecars(of: record.url)
             log("Pruned \(record.url.lastPathComponent)", level: .debug)
+        }
+    }
+
+    /// Removes unfinished copies, from quitting partway or a full disk, and what SQLite kept
+    /// beside them. Backups are made one at a time, so none is in use here.
+    private func removeUnfinished() {
+        let strays = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        for stray in strays where [".partial", ".partial-shm", ".partial-wal", ".partial-journal"].contains(where: stray.lastPathComponent.hasSuffix) {
+            try? FileManager.default.removeItem(at: stray)
         }
     }
 

@@ -17,6 +17,8 @@ struct FaultLedger {
         case cutOff
         /// A request failed with a 5xx: something the handler didn't anticipate.
         case serverError
+        /// A request failed because of the database or its disk; the Database card says why.
+        case storage
         /// A request took far longer than any should.
         case slowRequest
         /// A device downloaded the same large response again and again.
@@ -34,7 +36,7 @@ struct FaultLedger {
             switch self {
             case .cutOff, .serverError, .slowRequest, .deliveryTest: true
             // Nothing says what a logged error was, so nothing says a restart would help.
-            case .repeatedDownload, .unreadableData, .loggedError: false
+            case .repeatedDownload, .unreadableData, .loggedError, .storage: false
             }
         }
     }

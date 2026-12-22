@@ -261,8 +261,10 @@ import Testing
         #expect(!config.automaticIsLocalName && ServerConfiguration().automaticIsLocalName)
         try Data("{broken".utf8).write(to: store.url)
         let (fallback, recovery) = store.load()
-        #expect(fallback == ServerConfiguration())
-        #expect(recovery != nil)
+        #expect(fallback == config && recovery != nil)  // From the copy.
+        try FileManager.default.removeItem(at: store.copyURL)
+        try Data("{broken".utf8).write(to: store.url)
+        #expect(store.load().0 == ServerConfiguration())
         #expect(ServerConfiguration.isValidHostname("mac.tail1234.ts.net"))
         #expect(!ServerConfiguration.isValidHostname("bad host"))
         #expect(!ServerConfiguration.isValidHostname("203.0.113.9"))

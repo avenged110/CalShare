@@ -197,6 +197,9 @@ public final class NetworkWatcher: @unchecked Sendable {
         }
     }
 
+    /// Whether either service has failed, or hasn't been confirmed.
+    var isIncomplete: Bool { status.withLock { $0.error != nil || $0.registered < 2 } }
+
     public func stop() {
         queue.sync { deallocateAll(); current = nil }
         status.withLock { $0 = (0, nil) }
@@ -210,7 +213,9 @@ public final class NetworkWatcher: @unchecked Sendable {
 
     fileprivate func registered(_ errorCode: DNSServiceErrorType, name: String) {
         if errorCode == kDNSServiceErr_NoError {
-            status.withLock { $0.registered += 1; $0.error = nil }
+            // An error stays until it's registered again: one service going up says nothing
+            // about the other.
+            status.withLock { $0.registered += 1 }
             log("Advertised \(name)")
         } else {
             status.withLock { $0.error = "Bonjour reported error \(errorCode)." }

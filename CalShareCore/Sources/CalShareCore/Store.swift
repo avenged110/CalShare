@@ -124,6 +124,7 @@ public final class Store: @unchecked Sendable {
 
     public init(url: URL) throws {
         db = try SQLiteConnection(url: url)
+        file = Self.fileIdentity(url)
         try db.execute("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
         try migrate()
         epoch.withLock { $0 = (try? db.queryOne("SELECT value FROM meta WHERE key = 'sync_epoch'"))??.string("value") ?? "" }
@@ -159,10 +160,64 @@ public final class Store: @unchecked Sendable {
         }
     }
 
+    /// The whole check, indexes against tables included, as backups get it.
+    func integrityCheck() throws -> Bool {
+        do {
+            return try db.queryOne("PRAGMA integrity_check")?.string("integrity_check") == "ok"
+        } catch let error as SQLiteError where error.isCorruption {
+            return false
+        }
+    }
+
+    /// Rebuilds every index from its table, which mends a database whose tables are whole
+    /// without losing anything. False when that wasn't the damage, or wasn't all of it.
+    func rebuildIndexes() -> Bool {
+        do {
+            try db.execute("REINDEX")
+            guard try integrityCheck() else { return false }
+            // A damaged index can have hidden items from devices, so they start over.
+            try renewSyncEpoch()
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Saves something, to find out whether anything can be saved. A database that opens and
+    /// reads normally can still refuse every change: a full disk, a file set to read-only.
+    func checkWritable() throws {
+        try db.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('write_check', ?)", [.text(RandomToken.urlSafe(6))])
+    }
+
+    /// The file the database was opened from; nil if it couldn't be told.
+    private let file: FileIdentity?
+    private struct FileIdentity: Equatable { var volume: Int; var number: Int }
+    private static func fileIdentity(_ url: URL) -> FileIdentity? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let volume = attributes[.systemNumber] as? Int, let number = attributes[.systemFileNumber] as? Int else { return nil }
+        return FileIdentity(volume: volume, number: number)
+    }
+
+    /// Whether the file is still where it was opened. One deleted, moved, or replaced while
+    /// it's open takes every later change with it.
+    var isInPlace: Bool { file == nil || Self.fileIdentity(db.url) == file }
+
+    /// Sums up what a backup would hold, to tell whether one is up to date.
+    static func contentsMark(_ db: SQLiteConnection) -> String? {
+        try? ["SELECT group_concat(id || ':' || password_hash) AS mark FROM (SELECT * FROM users ORDER BY id)",
+              "SELECT group_concat(id || ':' || sync_token || ':' || display_name || ':' || color) AS mark FROM (SELECT * FROM collections ORDER BY id)",
+              "SELECT group_concat(id || ':' || access) AS mark FROM (SELECT * FROM shares ORDER BY id)"]
+            .map { try db.queryOne($0)?.string("mark") ?? "" }.joined(separator: "|")
+    }
+
     public func checkpoint() { try? db.execute("PRAGMA wal_checkpoint(TRUNCATE)") }
 
     private func migrate() throws {
         let version = Int(try db.queryOne("PRAGMA user_version")?.int("user_version") ?? 0)
+        // Written by a version that knows better what's in it; changing it could damage it.
+        guard version <= Self.schemaVersion else {
+            throw SQLiteError(code: 1, message: "The database was last used by a newer version of CalShare. Update CalShare to open it")
+        }
         guard version < Self.schemaVersion else { return }
         try db.transaction {
             if version < 1 {

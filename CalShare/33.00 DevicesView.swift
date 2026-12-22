@@ -123,7 +123,7 @@ struct ThisMacCard: View {
                 Text("That isn't the password for “\(username)”. If it's lost, reset it in Accounts.")
                     .font(.caption).foregroundStyle(.red)
             }
-            Text("The password goes into the profile, so macOS doesn't ask for it, and the profile file is deleted as soon as macOS has it. This Mac connects to CalShare directly (as localhost), so firewalls and network changes never get in the way.")
+            Text("The password goes into the profile, so macOS doesn't ask for it, and the profile file is deleted shortly after macOS opens it. This Mac connects to CalShare directly (as localhost), so firewalls and network changes never get in the way.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -332,7 +332,7 @@ enum PhoneSteps {
             connect(to: hostname) ?? "Connect the device to the same local network as this Mac.",
             "Point the Camera at the code below, tap the link, then tap “Allow” to download the profile, or open the address manually instead.",
             "Open Settings, tap “Profile Downloaded” near the top, then “Install”. Enter the password for the CalShare account “\(username)” each time it's requested; don't leave it blank.",
-            "In Settings › General › About › Certificate Trust Settings, turn on “CalShare Local Authority”.",
+            "In Settings › General › About › Certificate Trust Settings, turn on the certificate that begins with “CalShare Local Authority”.",
         ]
     }
 }

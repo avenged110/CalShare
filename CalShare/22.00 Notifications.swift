@@ -103,25 +103,35 @@ final class ProblemNotifier: NSObject, UNUserNotificationCenterDelegate, Loggabl
         case "server":
             ("Calendar & Contacts Server Stopped", "Devices can't sync with CalShare until the server is running again.")
         case "setup":
-            ("Device Setup Unavailable", "New devices can't be set up with a QR code until the setup service is running again.")
+            ("Device Setup Unavailable", "Other Macs, iPhones, and iPads can't be set up until the setup service is running again.")
         case "certificate" where item.fix == .trustOnThisMac:
             ("Certificate Not Trusted", "Calendar and Contacts on this Mac can't sync with CalShare until its certificate is trusted.")
         case "certificate":
             ("Secure Connection Problem", "Devices can't sync with CalShare until its certificate is fixed.")
         case "access":
-            ("Incoming Connections Blocked", "Devices can't sync with CalShare until incoming connections are allowed.")
+            ("Incoming Connections Blocked", "Other devices can't sync with CalShare until incoming connections are allowed.")
         case "delivery" where item.fix == .restartServer:
             ("Devices May Be Missing Data", "Large transfers from CalShare aren't arriving intact, so devices may not have everything.")
         case "delivery":
             ("Problem Noticed", "CalShare noticed a problem that may keep a device from getting everything. The Overview has details.")
         case "network" where item.summary == Supervisor.tailscaleDisconnected:
-            ("Tailscale Isn't Connected", "Devices can't sync with CalShare until Tailscale is connected on this Mac.")
+            ("Tailscale Isn't Connected", "Other devices can't sync with CalShare until Tailscale is connected on this Mac.")
         case "network" where item.state == .error:
-            ("This Mac's IP Address Changed", "Devices can't sync with CalShare until they can reach it again. CalShare's Overview shows how to fix it.")
+            ("This Mac's IP Address Changed", "Other devices can't sync with CalShare until they can reach it again. CalShare's Overview shows how to fix it.")
         case "network":
-            ("No Local Network Connection", "Devices can't sync with CalShare until this Mac reconnects to the network.")
+            ("No Local Network Connection", "Other devices can't sync with CalShare until this Mac reconnects to the network.")
         case "bonjour":
-            ("Bonjour Discovery Stopped", "Configured devices will keep syncing, but new ones can't find CalShare on the network.")
+            ("Bonjour Discovery Stopped", "Configured devices will keep syncing, and new ones can still be set up from the Devices page. Applications that search the network won't find CalShare.")
+        case "database" where item.summary == Supervisor.diskAlmostFull:
+            ("Disk Almost Full", "Once this Mac's disk is full, CalShare can't save changes from devices or back them up.")
+        case "database" where item.summary == Supervisor.diskFull:
+            ("Disk Full", "CalShare can't save changes from devices until there's room on this Mac's disk.")
+        case "database" where item.summary == Supervisor.databaseReadOnly:
+            ("Changes Can't Be Saved", "Devices can still read from CalShare, but it can't save their changes until the problem is fixed.")
+        case "database" where item.summary == Supervisor.databaseEmptied:
+            ("Database Lost", "The database couldn't be used and there was no backup. Before setting anything up again, read CalShare's Overview.")
+        case "database" where item.summary == Supervisor.databaseSalvaged:
+            ("Database Recovered", "The database was damaged and there was no backup, so some items may be missing.")
         case "database" where item.state == .warning:
             ("Database Restored from Backup", "Each device syncs again in full to match the restored data.")
         case "database":

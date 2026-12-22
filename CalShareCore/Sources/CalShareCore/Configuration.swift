@@ -39,18 +39,20 @@ public struct ServerConfiguration: Codable, Equatable, Sendable {
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = ServerConfiguration()
-        httpsPort = try container.decodeIfPresent(UInt16.self, forKey: .httpsPort) ?? defaults.httpsPort
-        httpPort = try container.decodeIfPresent(UInt16.self, forKey: .httpPort) ?? defaults.httpPort
-        customHostnames = try container.decodeIfPresent([String].self, forKey: .customHostnames) ?? []
-        preferredHostname = try container.decodeIfPresent(String.self, forKey: .preferredHostname)
-        lastLANAddress = try container.decodeIfPresent(String.self, forKey: .lastLANAddress)
-        automaticIsLocalName = try container.decodeIfPresent(Bool.self, forKey: .automaticIsLocalName) ?? false
-        bonjourEnabled = try container.decodeIfPresent(Bool.self, forKey: .bonjourEnabled) ?? defaults.bonjourEnabled
-        keepAwake = try container.decodeIfPresent(Bool.self, forKey: .keepAwake) ?? defaults.keepAwake
-        setupCompleted = try container.decodeIfPresent(Bool.self, forKey: .setupCompleted) ?? false
-        thisMacEnrolled = try container.decodeIfPresent(Bool.self, forKey: .thisMacEnrolled) ?? false
-        hourlyBackupsToKeep = try container.decodeIfPresent(Int.self, forKey: .hourlyBackupsToKeep) ?? defaults.hourlyBackupsToKeep
-        dailyBackupsToKeep = try container.decodeIfPresent(Int.self, forKey: .dailyBackupsToKeep) ?? defaults.dailyBackupsToKeep
+        // One value of the wrong kind costs only itself, not every other setting.
+        func value<T: Decodable>(_ type: T.Type, _ key: CodingKeys) -> T? { (try? container.decodeIfPresent(type, forKey: key)) ?? nil }
+        httpsPort = value(UInt16.self, .httpsPort) ?? defaults.httpsPort
+        httpPort = value(UInt16.self, .httpPort) ?? defaults.httpPort
+        customHostnames = value([String].self, .customHostnames) ?? []
+        preferredHostname = value(String.self, .preferredHostname)
+        lastLANAddress = value(String.self, .lastLANAddress)
+        automaticIsLocalName = value(Bool.self, .automaticIsLocalName) ?? false
+        bonjourEnabled = value(Bool.self, .bonjourEnabled) ?? defaults.bonjourEnabled
+        keepAwake = value(Bool.self, .keepAwake) ?? defaults.keepAwake
+        setupCompleted = value(Bool.self, .setupCompleted) ?? false
+        thisMacEnrolled = value(Bool.self, .thisMacEnrolled) ?? false
+        hourlyBackupsToKeep = value(Int.self, .hourlyBackupsToKeep) ?? defaults.hourlyBackupsToKeep
+        dailyBackupsToKeep = value(Int.self, .dailyBackupsToKeep) ?? defaults.dailyBackupsToKeep
         // The file can be edited by hand, past the checks Settings makes.
         // (0 stands for any free port.)
         if (1..<1024).contains(httpsPort) || (1..<1024).contains(httpPort) || (httpsPort == httpPort && httpsPort != 0) { (httpsPort, httpPort) = (defaults.httpsPort, defaults.httpPort) }
@@ -77,22 +79,42 @@ public struct ConfigurationStore: Sendable {
 
     public init(url: URL) { self.url = url }
 
+    /// The last settings saved, for when the file itself is damaged or gone.
+    var copyURL: URL { url.deletingPathExtension().appendingPathExtension("copy.json") }
+
     /// Loads the configuration; the second value describes any recovery that happened.
     public func load() -> (ServerConfiguration, String?) {
-        guard FileManager.default.fileExists(atPath: url.path) else { return (ServerConfiguration(), nil) }
+        func read(_ url: URL) throws -> ServerConfiguration { try JSONDecoder().decode(ServerConfiguration.self, from: Data(contentsOf: url)) }
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            guard let copy = try? read(copyURL) else { return (ServerConfiguration(), nil) }
+            try? save(copy)
+            return (copy, "The settings file was missing. The settings were recovered from its copy.")
+        }
         do {
-            let data = try Data(contentsOf: url)
-            return (try JSONDecoder().decode(ServerConfiguration.self, from: data), nil)
+            let configuration = try read(url)
+            // From a version that kept no copy, or changed by hand since.
+            if (try? read(copyURL)) != configuration { try? write(configuration, to: copyURL) }
+            return (configuration, nil)
         } catch {
             let aside = url.deletingPathExtension().appendingPathExtension("damaged-\(Int(Date().timeIntervalSince1970)).json")
             try? FileManager.default.moveItem(at: url, to: aside)
+            if let copy = try? read(copyURL) {
+                try? save(copy)
+                return (copy, "The settings file could not be read, so the settings were recovered from its copy (the old file was kept as \(aside.lastPathComponent)).")
+            }
             return (ServerConfiguration(), "Settings could not be read and were reset to defaults (the old file was kept as \(aside.lastPathComponent)).")
         }
     }
 
     public func save(_ configuration: ServerConfiguration) throws {
+        try write(configuration, to: url)
+        try write(configuration, to: copyURL)
+    }
+
+    private func write(_ configuration: ServerConfiguration, to url: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try encoder.encode(configuration).write(to: url, options: [.atomic])
     }
 }

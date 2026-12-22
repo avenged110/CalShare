@@ -61,7 +61,7 @@ struct RemoteHostnamesSheet: View {
         } else {
             model.present(.confirm(
                 "Replace the Certificate Authority?",
-                "CalShare's certificate authority only covers the names it was created with, so adding “\(name)” replaces it. Every device already set up must be set up again: other Macs run the new Terminal command, then each device installs a fresh profile.",
+                "CalShare's certificate authority only covers the names it was created with, so adding “\(name)” replaces it. Every other device already set up must be set up again: other Macs run the new Terminal command, then each device installs a fresh profile. This Mac only has to trust the new certificate.",
                 action: "Add Anyway", perform: add))
         }
     }
@@ -140,7 +140,7 @@ private struct HostnameList: View {
         if name == serverIdentity {
             model.present(.confirm(
                 "Remove the Server Identity?",
-                "Devices connect to CalShare using “\(name)”. Removing it sets “Server identity” back to automatic, and devices already configured to connect to CalShare will require a new profile.",
+                "Devices connect to CalShare using “\(name)”. Removing it sets “Server identity” back to automatic, and other devices already configured to connect to CalShare will require a new profile.",
                 action: "Remove Anyway", perform: removal))
         } else {
             removal()

@@ -282,6 +282,8 @@ import Testing
         let folder = CalSharePaths(base: directory).certificates
         let file = folder.appendingPathComponent("authority.json")
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        // Without its copy, which would be used instead.
+        try FileManager.default.removeItem(at: CalSharePaths(base: directory).authorityCopy)
         // Out of step with the authority, as after a crash between writing the two.
         try Data("Another Name".utf8).write(to: folder.appendingPathComponent("authority-name.txt"))
 

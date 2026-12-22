@@ -24,6 +24,12 @@ public struct SQLiteError: Error, CustomStringConvertible {
     /// collection that was just deleted: a conflict, not a fault in the database.
     public var isConstraint: Bool { code & 0xFF == SQLITE_CONSTRAINT }
 
+    /// True when there's no room left on the disk.
+    public var isDiskFull: Bool { code & 0xFF == SQLITE_FULL }
+
+    /// True when the file, or its folder, can't be written to.
+    public var isReadOnly: Bool { code & 0xFF == SQLITE_READONLY }
+
     /// True when the disk couldn't give the file back.
     public var isReadFailure: Bool { code & 0xFF == SQLITE_IOERR }
 }
@@ -151,6 +157,24 @@ public struct SQLRow: Sendable {
                 return rows
             }
         }
+    }
+
+    /// The rows read before the first error, and whether there was none; for damaged files.
+    func readUntilError(_ sql: String, _ parameters: [SQLValue] = []) -> (rows: [SQLRow], complete: Bool) {
+        var rows: [SQLRow] = []
+        let complete = (try? lock.withLock {
+            try unsafe withStatement(sql, parameters) { statement in
+                let columnCount = unsafe sqlite3_column_count(statement)
+                let columns = Dictionary((0..<columnCount).map { (unsafe String(cString: sqlite3_column_name(statement, $0)), Int($0)) }, uniquingKeysWith: { $1 })
+                while true {
+                    let result = unsafe sqlite3_step(statement)
+                    if result == SQLITE_DONE { return true }
+                    guard result == SQLITE_ROW else { return false }
+                    rows.append(SQLRow(columns: columns, values: (0..<columnCount).map { unsafe value(statement, $0) }))
+                }
+            }
+        }) ?? false
+        return (rows, complete)
     }
 
     public func queryOne(_ sql: String, _ parameters: [SQLValue] = []) throws -> SQLRow? {

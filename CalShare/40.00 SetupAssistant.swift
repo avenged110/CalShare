@@ -98,7 +98,7 @@ struct SetupAssistant: View {
                   description: "CalShare turns this Mac into a private sync server for Calendar, Reminders, and Contacts — like iCloud, but your data stays on your devices.") {
             GroupedTable {
                 GlyphLabel("You keep using Apple's applications exactly as before.", symbol: "apps.iphone")
-                GlyphLabel("Everything is encrypted between your devices and this Mac.", symbol: "lock.fill")
+                GlyphLabel("Your calendars, reminders, and contacts are encrypted between your devices and this Mac.", symbol: "lock.fill")
                 GlyphLabel("Backups happen automatically, and problems fix themselves where possible.", symbol: "arrow.triangle.2.circlepath")
             }
             SetupNote("Setup takes about five minutes. Keep your other devices handy and connected to the same network as this Mac.")
@@ -108,12 +108,12 @@ struct SetupAssistant: View {
     @ViewBuilder private var account: some View {
         if let existing = model.snapshot.accounts.first(where: { $0.username == username }), createdPassword == nil {
             SetupPage(symbol: "person.crop.circle.badge.checkmark", title: "Your Account Is Ready",
-                      description: "You already have the account “\(existing.username)”. Continue to set up devices with it, or create another one later in the Accounts tab.") {
+                      description: "You already have the account “\(existing.username)”. Continue to set up devices with it, or create another one later on the Accounts page.") {
                 EmptyView()
             }
         } else if let createdPassword {
             SetupPage(symbol: "person.crop.circle.badge.checkmark", title: "Your Account Is Ready",
-                      description: "Each device asks for this password once — save it in a password manager or write it down.") {
+                      description: "Each device asks for this password while it's being set up — save it in a password manager or write it down.") {
                 GroupedTable {
                     CopyableValue(label: "Account name", value: username)
                     CopyableValue(label: "Password", value: createdPassword)
@@ -121,7 +121,7 @@ struct SetupAssistant: View {
             }
         } else {
             SetupPage(symbol: "person.crop.circle.badge.plus", title: "Create Your Account",
-                      description: "This is what your devices sign in with. A strong password has been made for you — keep it by leaving the field empty, or create your own. You'll only enter it once per device.") {
+                      description: "This is what your devices sign in with. A strong password has been made for you — keep it by leaving the field empty, or create your own. You'll only enter it when setting up a device.") {
                 AccountFields(displayName: $displayName, username: $username, usernameEdited: $usernameEdited,
                               password: $password, generatedPassword: generatedPassword, taken: model.accountNames,
                               trailingFields: true)
@@ -173,7 +173,7 @@ struct SetupAssistant: View {
 
     private var otherMac: some View {
         SetupPage(symbol: "desktopcomputer", title: "Add Another Mac",
-                  description: "Run the command below in Terminal on the other Mac, then open the address below in Safari. Each link works once, within \(SharedText.linkLifetimeWords), and only on this network.") {
+                  description: "Run the command below in Terminal on the other Mac, then open the address below in Safari. Each link works once, within \(SharedText.linkLifetimeWords).") {
             OtherMacCard(username: username, status: DeviceWaitIndicator(seen: otherMacSeen, waitingText: "Waiting for the other Mac to sync…",
                                                                          doneText: "The other Mac is syncing."))
         }
@@ -181,7 +181,7 @@ struct SetupAssistant: View {
 
     private var phone: some View {
         SetupPage(symbol: "iphone", title: "Add Your iPhone or iPad",
-                  description: "Scan the code with the device's Camera. Each code works once, within \(SharedText.linkLifetimeWords), and only on this network.") {
+                  description: "Scan the code with the device's Camera. Each code works once, within \(SharedText.linkLifetimeWords).") {
             PhoneCard(username: username, status: DeviceWaitIndicator(seen: phoneSeen, waitingText: "Waiting for your device to sync…",
                                                                        doneText: "Your device is syncing."))
         }

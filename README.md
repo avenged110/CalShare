@@ -5,7 +5,7 @@ A macOS 15 application for locally syncing calendars, contacts, and reminders wi
 - Create a local CalDAV and CardDAV (RFC 4791, 6352) server with sync-collection, extended MKCOL, well-known discovery, and Bonjour advertisement.
 - Simple setup (within the confines of Apple's clunky UX flows). Setup assistant walks you through creating an account, adding the server to your Mac (one configuration profile), and adding an iPhone or iPad (scan a QR code).
 - All calendars, events, reminders, address books, and contacts are still created and managed in Apple's first-party applications.
-- Server self-heals where possible. Listeners restart with backoff, a self-probe restarts a stuck server, and a damaged database is set aside and restored from the newest verified backup automatically.
+- Server self-heals where possible. Listeners restart with backoff, a self-probe restarts a stuck server, a damaged database is repaired or restored from the newest verified backup (along with any newer items that can still be read), and damaged settings or certificate authority files are recovered from a second copy.
 - Encrypted connections from a private certificate authority generated on your Mac; certificates are reissued automatically.
 - Optionally create multiple accounts, each with their own content. Keep your data on your own devices and network.
 - Optionally show CalShare in the MenuBar. Since the application must be running for devices to sync, you can also optionally close the application to the MenuBar (removing it from the Dock), and have it launch directly to the MenuBar as well.
@@ -34,7 +34,7 @@ Because CalShare can only serve content to clients while it's running, it is hig
 - Sandboxed, uses Apple's Hardened Runtime, and is compliant with Swift 6 (Strict Concurrency and Strict Memory Safety); built against Xcode 26.3.
 - Clients must support TLS 1.3 to be able to authenticate with CalShare.
 - Clients sync while the server (the host Mac) is awake and reachable on the local network (using the Mac's `.local` name); to sync away from home, add a remote hostname that reaches the host Mac (for example a Tailscale name) in Settings.
-- Accepts incoming connections on two ports (by default, 8443 for calendars and contacts over TLS and 8080 for setup links and discovery redirects only).
+- Accepts incoming connections on two ports (by default, 8443 for calendars and contacts over TLS and 8080 for setup links, the certificate, and discovery redirects only).
 
 ## Support
 

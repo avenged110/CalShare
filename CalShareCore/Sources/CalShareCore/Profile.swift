@@ -86,7 +86,7 @@ public enum ProfileBuilder {
             "PayloadOrganization": "CalShare",
             "PayloadDescription": """
                 Adds your calendars, reminders, and contacts from \(request.serverName) (\(request.hostname)) \
-                for the account “\(request.username)”\(request.includeAuthority ? ", and trusts the private certificate authority that secures the connection" : ""). \
+                for the account “\(request.username)”\(request.includeAuthority ? ", and installs the private certificate authority that secures the connection" : ""). \
                 Authority fingerprint (SHA-256): \(request.authorityFingerprint)
                 """,
             "PayloadRemovalDisallowed": false,

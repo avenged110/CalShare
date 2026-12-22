@@ -94,7 +94,7 @@ private struct SettingsContent: View {
                 }
             }
 
-            TableSection("Security", footer: "CalShare stores passwords only as salted PBKDF2 hashes. The profile for this Mac carries the password you type, and is deleted once it's given to macOS. Profiles for other devices never contain a password; those devices ask for it during profile installation.") {
+            TableSection("Security", footer: "CalShare stores passwords only as salted PBKDF2 hashes. The profile for this Mac carries the password you type, and is deleted shortly after it's given to macOS. Profiles for other devices never contain a password; those devices ask for it during profile installation.") {
                 TableRow("Authority fingerprint") {
                     Text(model.snapshot.authorityFingerprint)
                         .font(.caption.monospaced())
@@ -106,7 +106,7 @@ private struct SettingsContent: View {
                 }) {
                     Button("Renew Certificate Now") { model.perform(.reissueCertificate) }
                 }
-                TableRow(blockedTitle, note: "An address is temporarily blocked after repeated failed sign in attempts.") {
+                TableRow(blockedTitle, note: "An address is temporarily blocked after repeated failed sign-in attempts.") {
                     Button("Unblock All Addresses") { model.perform(.clearLockouts) }
                         .disabled(model.snapshot.lockedOutAddresses.isEmpty)
                 }
@@ -221,7 +221,7 @@ private struct SettingsContent: View {
     private func confirmHostnameChange(to value: String) {
         model.present(.confirm(
             "Change the Address Devices Connect To?",
-            "Devices already configured to connect to CalShare will require a new profile.",
+            "Other devices already configured to connect to CalShare will require a new profile. This Mac isn't affected.",
             action: "Change Anyway") { [model] in
                 model.updateConfiguration { $0.preferredHostname = value.isEmpty ? nil : value }
             })

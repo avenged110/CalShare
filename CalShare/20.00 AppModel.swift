@@ -253,7 +253,7 @@ final class AppModel: Loggable {
             if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
         } catch {
             log("Login item change failed: \(error)", level: .warning)
-            present(.notice("Couldn't Change Open at Login",
+            present(.notice("Couldn't Change Launch at Login",
                             "macOS refused the change (\(error.localizedDescription)). You can add CalShare in System Settings › General › Login Items."))
         }
         loginItemEnabled = SMAppService.mainApp.status == .enabled
@@ -341,7 +341,7 @@ final class AppModel: Loggable {
         if status != errAuthorizationCanceled && status != errSecUserCanceled {
             present(.confirm(
                 "Couldn't Trust CalShare's Certificate",
-                "macOS refused the change (error \(status)). To trust it by hand: Save the certificate, double-click it to add it to Keychain Access, double-click “CalShare Local Authority” there, open Trust, and set “When using this certificate” to Always Trust.",
+                "macOS refused the change (error \(status)). To trust it by hand: Save the certificate, double-click it to add it to Keychain Access, double-click the certificate that begins with “CalShare Local Authority” there, open Trust, and set “When using this certificate” to Always Trust.",
                 action: "Save Certificate…") { [weak self] in self?.saveAuthorityCertificate() })
         }
         return false

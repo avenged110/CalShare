@@ -187,7 +187,7 @@ import Testing
     }
 
     /// The database stops working while its file is fine: nothing may be replaced.
-    @Test func aFailedCheckIsNeitherDamageNorHealthy() async throws {
+    @Test func aFailedCheckIsNotTakenForDamage() async throws {
         let directory = Fixtures.temporaryDirectory()
         let supervisor = try IntegrationTests.makeSupervisor(at: directory)
         supervisor.start()
@@ -199,8 +199,9 @@ import Testing
         supervisor.store?.close()
         await withCheckedContinuation { done in supervisor.perform(.repairDatabase) { done.resume() } }
         let card = try #require(supervisor.snapshot().health.first { $0.id == "database" })
-        #expect(card.state == .error)
-        #expect(card.fix == .repairDatabase)
+        // Opened again, with everything still in it.
+        #expect(card.state == .ok)
+        #expect(supervisor.snapshot().accounts.map(\.username) == ["carol"])
         #expect(!FileManager.default.fileExists(atPath: CalSharePaths(base: directory).damaged.path))
     }
 

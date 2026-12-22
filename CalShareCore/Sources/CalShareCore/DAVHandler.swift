@@ -88,7 +88,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             response = .text(error == .notFound ? 404 : 409, error.description)
         } catch let error as SQLiteError {
             log("Storage error on \(request.method) \(request.path): \(error)", level: .error)
-            response = .text(503, "The calendar database is temporarily unavailable.")
+            response = error.isDiskFull ? .text(507, "The server's disk is full.") : .text(503, "The calendar database is temporarily unavailable.")
         } catch {
             log("Unexpected error on \(request.method) \(request.path): \(error)", level: .error)
             response = .text(500, "Internal error")

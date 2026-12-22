@@ -328,8 +328,27 @@ enum IPAddressBytes {
 /// folder, keys PEM-free as raw x9.63, with 0600 permissions.
 public struct CertificateStore: Sendable {
     public let directory: URL
+    /// Where the authority is kept a second time. Every device trusts that one certificate,
+    /// so losing it means setting each of them up again.
+    public let copyDirectory: URL?
 
-    public init(directory: URL) { self.directory = directory }
+    public init(directory: URL, copyDirectory: URL? = nil) { self.directory = directory; self.copyDirectory = copyDirectory }
+
+    static let copyName = "authority-copy"
+    private var copies: CertificateStore? { copyDirectory.map { CertificateStore(directory: $0) } }
+
+    /// The authority from its second copy, put back in its place; nil when there's none.
+    public func recoverAuthority() -> CertificateMaterial? {
+        guard let copy = try? copies?.load(Self.copyName) else { return nil }
+        try? write(copy, as: "authority")
+        return copy
+    }
+
+    /// Makes the second copy when it's missing or out of date.
+    public func keepCopy(of authority: CertificateMaterial) throws {
+        guard let copies, (try? copies.load(Self.copyName))?.certificateDER != authority.certificateDER else { return }
+        try copies.write(authority, as: Self.copyName)
+    }
 
     struct Record: Codable {
         var certificate: Data
@@ -354,7 +373,10 @@ public struct CertificateStore: Sendable {
         do { data = try Data(contentsOf: url) } catch CocoaError.fileReadNoSuchFile { return nil }
         guard let record = try? JSONDecoder().decode(Record.self, from: data),
               let key = try? P256.Signing.PrivateKey(x963Representation: record.key),
-              SecCertificateCreateWithData(nil, record.certificate as CFData) != nil else { throw DamagedFile(name: name) }
+              let certificate = SecCertificateCreateWithData(nil, record.certificate as CFData),
+              // A key that isn't the certificate's fails every connection.
+              let publicKey = SecCertificateCopyKey(certificate).flatMap({ SecKeyCopyExternalRepresentation($0, nil) }),
+              publicKey as Data == key.publicKey.x963Representation else { throw DamagedFile(name: name) }
         return CertificateMaterial(certificateDER: record.certificate, privateKey: key, notAfter: record.notAfter,
                                    names: record.names, addresses: record.addresses)
     }
@@ -366,6 +388,13 @@ public struct CertificateStore: Sendable {
     }
 
     public func save(_ material: CertificateMaterial, as name: String) throws {
+        // The old copy goes first, so an authority that was replaced can't come back.
+        if name == "authority", let copyDirectory { try? FileManager.default.removeItem(at: copyDirectory.appendingPathComponent("\(Self.copyName).json")) }
+        try write(material, as: name)
+        if name == "authority" { try? keepCopy(of: material) }
+    }
+
+    private func write(_ material: CertificateMaterial, as name: String) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         let record = Record(certificate: material.certificateDER, key: material.privateKey.x963Representation,

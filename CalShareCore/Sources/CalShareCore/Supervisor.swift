@@ -11,9 +11,16 @@
 //     restart it.
 //   • The server certificate is reissued when it nears expiry or when the Mac's names or
 //     addresses change. Devices trust the authority, so they never notice.
-//   • A damaged database is set aside and the newest verified backup restored, at launch or
-//     whenever a storage error suggests corruption.
-//   • A damaged settings file is set aside and defaults used.
+//   • A damaged database is mended by rebuilding its indexes, when that's all it is.
+//     Otherwise it's set aside and the newest verified backup restored, along with whatever
+//     newer items can still be read from the damaged file (Salvage.swift). It's checked at
+//     launch, daily, and whenever a storage error or a bad backup suggests damage.
+//   • A database that can't be saved to, or whose file was moved, is reopened; one that
+//     can't be read is never taken for one that's empty or damaged.
+//   • Settings and the certificate authority are each kept twice; a damaged or missing file
+//     is recovered from its copy.
+//   • Requests that never finish, a listener that never comes up, and a full disk are
+//     noticed by the regular checks, since none of them causes an error by itself.
 //   • Accounts missing their default address book get it back.
 //   • Problems no component owns — cut-off responses, unexpected errors, stalled requests,
 //     a device re-downloading the same listing — are kept for a day and shown on the Sync
@@ -28,6 +35,7 @@
 //     restart the server.
 
 import Foundation
+import Network
 import Security
 
 public enum HealthState: String, Sendable, Comparable {
@@ -175,6 +183,8 @@ public struct CalSharePaths: Sendable {
     var stagedDatabase: URL { base.appendingPathComponent("calshare.sqlite.restoring") }
     public var configuration: URL { base.appendingPathComponent("config.json") }
     /// The devices that have signed in, so they are still known after a relaunch.
+    var configurationCopy: URL { ConfigurationStore(url: configuration).copyURL }
+    var authorityCopy: URL { base.appendingPathComponent("\(CertificateStore.copyName).json") }
     public var clients: URL { base.appendingPathComponent("clients.json") }
     public var backups: URL { base.appendingPathComponent("Backups", isDirectory: true) }
     public var certificates: URL { base.appendingPathComponent("Certificates", isDirectory: true) }
@@ -192,7 +202,7 @@ public struct CalSharePaths: Sendable {
     /// (AddressBook, iCloud…), so erasing removes these and nothing else.
     var ownedItems: [URL] {
         [database, URL(fileURLWithPath: database.path + "-wal"), URL(fileURLWithPath: database.path + "-shm"), stagedDatabase,
-         configuration, clients, backups, certificates, damaged]
+         configuration, configurationCopy, authorityCopy, clients, backups, certificates, damaged]
     }
 
     /// Moves the data of earlier versions up out of `base/CalShare/`. Runs before anything
@@ -272,6 +282,12 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         /// it. Its longest legitimate work (a backup, a restore, a new certificate) takes
         /// seconds.
         public var stallThreshold: TimeInterval = 60
+        /// How long the authority must look about to expire before it's replaced; see `ensureCertificates`.
+        var clockGrace: TimeInterval = 3_600
+        /// The room left on the disk that holds a folder; nil if it can't be told.
+        var freeSpace: @Sendable (URL) -> Int64? = Supervisor.freeSpace
+        /// How long a request may take before it's reported as stuck.
+        var overdueThreshold: TimeInterval = 60
         public init() {}
     }
 
@@ -337,6 +353,21 @@ public final class Supervisor: @unchecked Sendable, Loggable {
     private var addressChange: (from: String, to: String)?
     private var lastBackupAttempt: Date?
     private var lastBackupError: String?
+    private var lastStorageCheck: Date?
+    private var lastFullCheck: Date?
+    private var diskIsLow = false
+    /// Settings that couldn't be written; maintenance tries again.
+    private var settingsUnsaved = false
+    /// When the authority first looked about to expire, on a clock that only moves forward.
+    private var authorityExpiring: UInt64?
+    private var lastRevalidation: UInt64?
+    private var setupProbeFailures = 0
+    /// Since when each listener has been starting.
+    private var startingSince: [String: Date] = [:]
+    private var reportedOverdue: Set<Date> = []
+    /// The last message for each recurring problem, so one retried every few minutes is
+    /// written to the Activity log once rather than filling it.
+    private var reported: [String: String] = [:]
     private var running = false
     private var activity: (any NSObjectProtocol)?
 
@@ -359,7 +390,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         self.options = options
         paths.migrateFromLegacyFolder()
         configurationStore = ConfigurationStore(url: paths.configuration)
-        certificateStore = CertificateStore(directory: paths.certificates)
+        certificateStore = CertificateStore(directory: paths.certificates, copyDirectory: paths.base)
         backups = BackupManager(directory: paths.backups)
         enrollment = EnrollmentHandler(
             profileProvider: { [weak self] username in self?.profileData(for: username, password: nil) },
@@ -384,6 +415,12 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         changed()
     }
 
+    private func recordOnce(_ key: String, _ level: ActivityEvent.Level, _ message: String) {
+        guard reported[key] != message else { return }
+        reported[key] = message
+        record(level, message)
+    }
+
     /// Coalesces bursts of changes into one update notification.
     private func changed() {
         let shouldSchedule = notifyPending.withLock { pending -> Bool in
@@ -406,6 +443,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         queue.async { [self] in
             guard !running else { return }
             running = true
+            Self.raiseFileLimit()
             Self.current.withLock { $0 = self }
             try? FileManager.default.createDirectory(at: paths.base, withIntermediateDirectories: true,
                                                      attributes: [.posixPermissions: 0o700])
@@ -419,7 +457,11 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             // quit normally, and may have changes that no backup has.
             let unfinished = ((try? FileManager.default.attributesOfItem(atPath: paths.database.path + "-wal"))?[.size] as? Int ?? 0) > 0
             openStore()
-            if unfinished { dirty.withLock { $0 = true } }
+            if unfinished {
+                record(.info, "CalShare didn't quit normally last time (it crashed, was force quit, or the Mac lost power). \(databaseHealth.0 == .ok ? "Its data is intact." : "")")
+            }
+            if unfinished || !isLatestBackupCurrent { dirty.withLock { $0 = true } }
+            updateDiskSpace()
             ensureCertificates()
             startServers()
             advertise()
@@ -441,9 +483,12 @@ public final class Supervisor: @unchecked Sendable, Loggable {
     public func stop() { stop(backingUp: true) }
 
     private func stop(backingUp: Bool) {
+        let stalled = stalledSince != nil
         // Before the queue, which a final backup can hold for a while: that's a stop, not a stall.
         stopWatchdog()
-        queue.sync {
+        let done = DispatchSemaphore(value: 0)
+        queue.async { [self] in
+            defer { done.signal() }
             guard running else { return }
             running = false
             Self.current.withLock { if $0 === self { $0 = nil } }
@@ -466,6 +511,9 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             if let activity { ProcessInfo.processInfo.endActivity(activity) }
             activity = nil
         }
+        // A Supervisor that's stuck would keep CalShare from quitting, which is the way out of
+        // that. Every change is already on disk, so nothing is lost by not waiting.
+        if stalled { _ = done.wait(timeout: .now() + 5) } else { done.wait() }
         log("Stopped")
     }
 
@@ -493,14 +541,17 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         let isNew = !FileManager.default.fileExists(atPath: paths.database.path)
         // Never an empty database in place of a missing one while a backup has the data:
         // every device would sync to it and delete its own copy.
-        if isNew, hasUsableBackup {
+        if isNew, mayHaveBackup {
             recoverDatabase(reason: "its file was missing")
             return
         }
         do {
             let store = try Store(url: paths.database)
             do {
-                guard try store.quickCheck() else { throw SQLiteError(code: 11, message: "The integrity check failed") }
+                if try !store.quickCheck() {
+                    guard store.rebuildIndexes() else { throw SQLiteError(code: 11, message: "The integrity check failed") }
+                    noteRebuilt()
+                }
                 // Devices may still hold tokens from a database that used to be here.
                 if isNew { try store.renewSyncEpoch() }
             } catch {
@@ -509,12 +560,56 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             }
             install(store)
             databaseHealth = (.ok, "Healthy", nil)
+            reported["database"] = nil
+            checkSaving()
         } catch let error as SQLiteError where error.isCorruption {
             recoverDatabase(reason: error.description)
         } catch {
             databaseHealth = (.error, "Could not open the database", "\(error)")
-            record(.error, "The database could not be opened: \(error). CalShare will retry.")
+            recordOnce("database", .error, "The database could not be opened: \(error). CalShare will retry.")
         }
+    }
+
+    private func noteRebuilt() {
+        dirty.withLock { $0 = true }
+        record(.success, "Part of the database was damaged and has been rebuilt; nothing was lost. Each device syncs again in full.")
+    }
+
+    /// Makes sure changes can be saved, after opening the database or an error. Devices can
+    /// still read from one that can't be saved to, so it stays in use either way.
+    @discardableResult
+    private func checkSaving() -> Bool {
+        guard let store else { return false }
+        do {
+            do { try store.checkWritable() } catch let error as SQLiteError where error.isReadOnly {
+                // Usually permissions, as after being copied back from another disk. They
+                // count when the file is opened, so it's opened again.
+                try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: paths.base.path)
+                for suffix in ["", "-wal", "-shm"] { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: paths.database.path + suffix) }
+                let again = try Store(url: paths.database)
+                do { try again.checkWritable() } catch { again.close(); throw error }
+                store.close()
+                install(again)
+                record(.success, "The database was read-only; it can be saved to again.")
+            }
+            return true
+        } catch {
+            let full = (error as? SQLiteError)?.isDiskFull == true
+            databaseHealth = (.error, full ? Self.diskFull : Self.databaseReadOnly,
+                              full ? "Changes from devices can't be saved until there's room on this Mac's disk. Free up some space."
+                                   : "Changes from devices can't be saved: \(error). CalShare will retry.")
+            recordOnce("database", .error, full ? "The disk is full, so changes can't be saved." : "Changes can't be saved to the database: \(error). CalShare will retry.")
+            return false
+        }
+    }
+
+    /// Whether the newest backup has everything the database does. After a quit whose last
+    /// backup failed, nothing else would tell.
+    private var isLatestBackupCurrent: Bool {
+        guard let store, let latest = backups.latest, let copy = try? SQLiteConnection(url: latest.url, readOnly: true) else { return true }
+        defer { copy.close() }
+        guard let there = Store.contentsMark(copy), let here = Store.contentsMark(store.db) else { return true }
+        return there == here
     }
 
     private func install(_ store: Store) {
@@ -564,22 +659,35 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         store = nil
         var restored: BackupRecord?
         var failure: (any Error)?
-        for candidate in backups.list() where BackupManager.verify(candidate.url) {
-            do {
-                try stage(candidate)
-                restored = candidate
-                break
-            } catch {
-                failure = error
+        var salvaged = 0
+        do {
+            for candidate in try backups.records() {
+                switch BackupManager.verdict(on: candidate.url) {
+                case .damaged: continue
+                // Not the same as having none: it may be readable again in a moment.
+                case .unreadable: failure = failure ?? SQLiteError(code: 10, message: "\(candidate.url.lastPathComponent) can't be read"); continue
+                case .good: break
+                }
+                do {
+                    salvaged = try stage(candidate, salvaging: true)
+                    restored = candidate
+                    break
+                } catch {
+                    failure = error
+                }
             }
+        } catch {
+            failure = error
         }
         if restored == nil, let failure {
             databaseHealth = (.error, "Couldn't restore a backup", "The database can't be used (\(reason)), and restoring a backup failed: \(failure). CalShare will retry.")
-            record(.error, "The database can't be used (\(reason)), and restoring a backup failed: \(failure). CalShare will retry.")
+            recordOnce("database", .error, "The database can't be used (\(reason)), and restoring a backup failed: \(failure). CalShare will retry.")
             return
         }
+        var fromDamaged = (accounts: 0, items: 0)
         do {
-            if let folder = try setDatabaseAside() {
+            let folder = try setDatabaseAside()
+            if let folder {
                 record(.error, "The database was damaged (\(reason)). It was moved aside to Damaged/\(folder).")
             } else {
                 record(.error, "The database couldn't be used: \(reason).")
@@ -587,26 +695,40 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             if restored != nil { try FileManager.default.moveItem(at: paths.stagedDatabase, to: paths.database) }
             let store = try Store(url: paths.database)
             // A fresh database reuses collection IDs and counters too.
-            if restored == nil { try store.renewSyncEpoch() }
+            if restored == nil {
+                if let folder { fromDamaged = Salvage.everything(in: paths.damaged.appendingPathComponent("\(folder)/\(paths.database.lastPathComponent)"), into: store) }
+                try store.renewSyncEpoch()
+            }
             install(store)
+            reported["database"] = nil
+            dirty.withLock { $0 = $0 || salvaged > 0 || fromDamaged.accounts > 0 }
         } catch {
             databaseHealth = (.error, "Could not replace the database", "\(error)")
-            record(.error, "The database could not be replaced: \(error). CalShare will retry.")
+            recordOnce("database", .error, "The database could not be replaced: \(error). CalShare will retry.")
             return
         }
         if let restored {
             let when = DateFormatter.localizedString(from: restored.date, dateStyle: .medium, timeStyle: .short)
-            databaseHealth = (.warning, "Restored from backup", "Recovered automatically from the backup taken \(when). Each device syncs again in full to match it.")
-            record(.success, "Restored the database from the backup taken \(when).")
+            let newer = salvaged == 0 ? "" : " \(salvaged) newer item\(salvaged == 1 ? " was" : "s were") recovered from the damaged file."
+            databaseHealth = (.warning, "Restored from backup", "Recovered automatically from the backup taken \(when).\(newer) Each device syncs again in full to match it.")
+            record(.success, "Restored the database from the backup taken \(when).\(newer)")
+        } else if fromDamaged.accounts > 0 {
+            let found = "\(fromDamaged.accounts) account\(fromDamaged.accounts == 1 ? "" : "s") and \(fromDamaged.items) item\(fromDamaged.items == 1 ? "" : "s")"
+            databaseHealth = (.warning, Self.databaseSalvaged, "No usable backup was found, so \(found) were recovered from the damaged file. Some may be missing; check your calendars and contacts.")
+            record(.warning, "No usable backup was found; recovered \(found) from the damaged file.")
         } else {
-            databaseHealth = (.error, "Started with an empty database", "No usable backup was found. Your devices still have their copies; re-adding the account will upload them again.")
+            databaseHealth = (.error, Self.databaseEmptied, "No usable backup was found. Before you create an account with the old name, copy what you want to keep on a device out of its CalShare account: once it syncs, the device matches the server and removes its own copies.")
             record(.error, "No usable backup was found; started a new, empty database.")
         }
     }
 
     /// Copies a backup next to the database and gives it a new token generation, so that
     /// moving it into place is all that's left: every device must sync afresh against it.
-    private func stage(_ record: BackupRecord) throws {
+    /// With `salvaging`, it also gets the newer items the database being replaced still has;
+    /// returns how many.
+    @discardableResult
+    private func stage(_ record: BackupRecord, salvaging: Bool = false) throws -> Int {
+        var salvaged = 0
         let staged = paths.stagedDatabase
         func discard() {
             try? FileManager.default.removeItem(at: staged)
@@ -617,6 +739,9 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             try FileManager.default.copyItem(at: record.url, to: staged)
             let store = try Store(url: staged)
             defer { store.close() }
+            if salvaging, FileManager.default.fileExists(atPath: paths.database.path) {
+                salvaged = Salvage.newerItems(in: paths.database, than: record.date, into: store)
+            }
             try store.renewSyncEpoch()
             // Everything has to be in the one file that gets moved.
             try store.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -625,6 +750,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             throw error
         }
         BackupManager.removeSidecars(of: staged)
+        return salvaged
     }
 
     /// Moves the database's files to a folder of their own in Damaged, and returns the
@@ -643,11 +769,23 @@ public final class Supervisor: @unchecked Sendable, Loggable {
     }
 
     private static let databaseUnchecked = "Couldn't be checked"
+    public static let databaseReadOnly = "Changes can't be saved"
+    /// The Database card's summaries that need words of their own in a notification.
+    public static let diskFull = "The disk is full"
+    public static let diskAlmostFull = "Disk almost full"
+    public static let databaseEmptied = "Started with an empty database"
+    public static let databaseSalvaged = "Recovered without a backup"
 
     /// The database failed in use, but nothing says its file is damaged. An error, so that
     /// the card offers Check & Repair.
     private func databaseCheckFailed(_ error: any Error) {
         databaseHealth = (.error, Self.databaseUnchecked, "\(error)")
+    }
+
+    /// Whether there is, or may be, a backup: one that can't be read right now counts.
+    private var mayHaveBackup: Bool {
+        guard let records = try? backups.records() else { return true }
+        return records.contains { BackupManager.verdict(on: $0.url) != .damaged }
     }
 
     /// Whether there is a backup to go back to.
@@ -656,20 +794,20 @@ public final class Supervisor: @unchecked Sendable, Loggable {
     /// Check & Repair on the Database card.
     private func repairDatabase() {
         do {
-            if let store, try store.quickCheck() {
+            if let store, store.isInPlace, try store.integrityCheck() || rebuilt(store) {
                 // Also clears what the card said about an earlier recovery.
                 databaseHealth = (.ok, "Healthy", nil)
+                updateDiskSpace()
+                guard checkSaving() else { return }
                 record(.success, "The database checked out fine; no repair was needed.")
                 return
             }
         } catch {
-            // A file that can't be read isn't coming back; anything else may pass.
-            guard (error as? SQLiteError)?.isReadFailure == true, hasUsableBackup else {
-                databaseCheckFailed(error)
-                record(.error, "The database couldn't be checked: \(error)")
-                return
-            }
+            // Opening it afresh clears most errors that aren't damage.
+            reopenDatabase()
+            if store != nil { return }
         }
+        if store?.isInPlace == false { reopenDatabase(); return }
         httpsServer?.stop()
         httpsServer = nil
         if store == nil {
@@ -682,22 +820,104 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         startServers()
     }
 
+    private func rebuilt(_ store: Store) -> Bool {
+        guard store.rebuildIndexes() else { return false }
+        noteRebuilt()
+        return true
+    }
+
+    /// Closes the database and opens it again, recovering it if need be. The server is
+    /// replaced along with it, because its handler belongs to the one that was closed.
+    private func reopenDatabase() {
+        httpsServer?.stop()
+        httpsServer = nil
+        store?.close()
+        store = nil
+        openStore()
+        startServers()
+    }
+
+    /// Finds out what a storage error meant, and mends what it can. A device's retries can
+    /// bring many at once, so they share a check; maintenance follows up on what's left.
     private func storageErrorObserved() {
+        if let lastStorageCheck, Date().timeIntervalSince(lastStorageCheck) < 15 { return }
+        checkStorage(reason: "integrity check failed while serving")
+    }
+
+    private func checkStorage(reason: String, thoroughly: Bool = false) {
         guard let store, running else { return }
+        lastStorageCheck = Date()
+        // Deleted, moved, or replaced: whatever is there now, or a backup, takes over.
+        guard store.isInPlace else {
+            recordOnce("moved", .warning, "The database file was moved or replaced while in use; opening it again.")
+            reopenDatabase()
+            reported["moved"] = nil
+            return
+        }
         do {
-            guard try !store.quickCheck() else {
-                if databaseHealth.1 == Self.databaseUnchecked { databaseHealth = (.ok, "Healthy", nil) }
+            guard try thoroughly ? store.integrityCheck() : store.quickCheck() else {
+                if rebuilt(store) { return }
+                httpsServer?.stop()
+                httpsServer = nil
+                recoverDatabase(reason: reason)
+                startServers()
                 return
             }
         } catch {
             databaseCheckFailed(error)
             log("Couldn't check the database after a storage error: \(error)", level: .warning)
+            // Once at a time: it closes every connection. Maintenance keeps trying.
+            reopenDatabase()
             return
         }
-        httpsServer?.stop()
-        httpsServer = nil
-        recoverDatabase(reason: "integrity check failed while serving")
-        startServers()
+        guard checkSaving() else { return }
+        if [Self.databaseUnchecked, Self.databaseReadOnly, Self.diskFull].contains(databaseHealth.1) {
+            databaseHealth = (.ok, "Healthy", nil)
+            reported["database"] = nil
+            record(.success, "The database is working again.")
+        }
+    }
+
+    /// The database's part of a maintenance pass: what no error would bring up by itself.
+    private func maintainDatabase() {
+        updateDiskSpace()
+        guard let store else {
+            openStore()
+            // A listener left from before the store closed (a restore or recovery that
+            // couldn't reopen it) still serves the closed store's handler; replace it.
+            if self.store != nil { httpsServer?.stop(); httpsServer = nil }
+            return
+        }
+        let daily = lastFullCheck.map { Date().timeIntervalSince($0) > 86_400 || $0 > Date() } ?? true
+        let unreadable = (try? store.users()) == nil
+        guard daily || unreadable || !store.isInPlace || databaseHealth.0 == .error else { return }
+        if daily { lastFullCheck = Date() }
+        checkStorage(reason: "integrity check failed", thoroughly: daily)
+    }
+
+    /// Warns before the disk fills up, while there's still time to do something about it.
+    private func updateDiskSpace() {
+        let size = (try? FileManager.default.attributesOfItem(atPath: paths.database.path))?[.size] as? Int64 ?? 0
+        guard let free = options.freeSpace(paths.base) else { return }
+        let low = free < max(200_000_000, size * 3)
+        if low, !diskIsLow { record(.warning, "This Mac's disk is almost full. Once it is, changes and backups can't be saved.") }
+        diskIsLow = low
+    }
+
+    static func freeSpace(at folder: URL) -> Int64? {
+        // The first counts what macOS would clear out to make room; not every disk has it.
+        let values = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        let free = max(values?.volumeAvailableCapacityForImportantUsage ?? 0, Int64(values?.volumeAvailableCapacity ?? 0))
+        return values == nil ? nil : free
+    }
+
+    /// macOS gives an app 256 open files, connections included; a busy moment could use them
+    /// up, and then the database, backups, and new connections would all fail together.
+    private static func raiseFileLimit() {
+        var limit = rlimit()
+        guard unsafe getrlimit(RLIMIT_NOFILE, &limit) == 0, limit.rlim_cur < 4_096 else { return }
+        limit.rlim_cur = min(4_096, limit.rlim_max)
+        _ = unsafe setrlimit(RLIMIT_NOFILE, &limit)
     }
 
     // MARK: Certificates
@@ -728,11 +948,25 @@ public final class Supervisor: @unchecked Sendable, Loggable {
                     // read is left alone, and maintenance tries again.
                     try certificateStore.setAside("authority")
                     record(.error, "The certificate authority couldn't be used, so it was set aside: \(error)")
+                } catch {
+                    authority = certificateStore.recoverAuthority()
+                    guard authority != nil else { throw error }
                 }
+                if authority == nil, let copy = certificateStore.recoverAuthority() {
+                    authority = copy
+                    record(.success, "Recovered the certificate authority from its copy. Devices keep syncing as they were.")
+                }
+                if let authority { try? certificateStore.keepCopy(of: authority) }
             }
             var authorityReason: String?
             if let current = authority {
-                if current.notAfter < Date().addingTimeInterval(30 * 86_400) { authorityReason = "the old one expires soon" }
+                let now = DispatchTime.now().uptimeNanoseconds
+                let expiring = current.notAfter < Date().addingTimeInterval(30 * 86_400)
+                authorityExpiring = expiring ? authorityExpiring ?? now : nil
+                // Replacing it means setting up every device again, so not on the word of a
+                // clock that may be wrong: after a drained battery it can be years off until
+                // the Mac is online. There are 30 days to spare.
+                if let since = authorityExpiring, Double(now &- since) / 1e9 >= options.clockGrace { authorityReason = "the old one expires soon" }
                 // Made before authorities were limited to this Mac's own names.
                 else if current.names.isEmpty { authorityReason = "the old one wasn't limited to this Mac's names" }
                 else if !desiredNames.allSatisfy({ NameConstraints.permits(name: $0, within: current.names) }) {
@@ -770,14 +1004,24 @@ public final class Supervisor: @unchecked Sendable, Loggable {
                 else if !Set(addresses.filter { !$0.contains(":") }).isSubset(of: Set(current.addresses)) {
                     reason = "this Mac's network addresses changed"
                 }
-                else if !CertificateBuilder.evaluate(current, authority: authority, hostname: names.first ?? "localhost") { reason = "it no longer validates" }
+                else if !CertificateBuilder.evaluate(current, authority: authority, hostname: names.first ?? "localhost") {
+                    // At most hourly: if a new one doesn't validate either, the clock is wrong,
+                    // and each new one drops every connection.
+                    let now = DispatchTime.now().uptimeNanoseconds
+                    if lastRevalidation.map({ Double(now &- $0) / 1e9 > 3_600 }) ?? true {
+                        lastRevalidation = now
+                        reason = "it no longer validates"
+                    }
+                }
             } else {
                 reason = "none existed"
             }
             if let reason {
                 let issued = try CertificateBuilder.makeServerCertificate(names: names, addresses: addresses, authority: authority,
                                                                          authorityName: authorityName)
-                try certificateStore.save(issued, as: "server")
+                // Unsaved (on a full disk, say), it still works until CalShare quits, and
+                // the next launch makes another. Devices trust the authority, not this.
+                do { try certificateStore.save(issued, as: "server") } catch { log("Couldn't save the server certificate: \(error)", level: .warning) }
                 serverCertificate = issued
                 // This Mac's trust was checked against the old certificate (and maybe the old
                 // authority), so the dashboard mustn't keep showing that answer.
@@ -791,12 +1035,17 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             }
             certificateHealth = (.ok, "Valid until \(DateFormatter.localizedString(from: serverCertificate!.notAfter, dateStyle: .medium, timeStyle: .none))",
                                  "Covers \((serverCertificate!.names + serverCertificate!.addresses).joined(separator: ", ")). Renewed automatically.")
+            reported["certificate"] = nil
+            if !CertificateBuilder.evaluate(serverCertificate!, authority: authority, hostname: names.first ?? "localhost") {
+                certificateHealth = (.error, "The certificate isn't valid right now",
+                                     "This Mac's date and time are probably wrong. Set them automatically in System Settings › General › Date & Time.")
+            }
             if authorityIsNew, (try? store?.users().isEmpty) == false {
-                record(.warning, "Devices set up earlier must be set up again, because the certificate authority was replaced: other Macs run the new Terminal command, then every device installs a fresh setup profile.")
+                record(.warning, "Devices set up earlier must be set up again, because the certificate authority was replaced: other Macs run the new Terminal command, then every other device installs a fresh setup profile. This Mac only has to trust the new certificate.")
             }
         } catch {
             certificateHealth = (.error, "Could not create certificates", "\(error)")
-            record(.error, "Certificate creation failed: \(error)")
+            recordOnce("certificate", .error, "Certificate creation failed: \(error)")
         }
     }
 
@@ -825,7 +1074,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
                 }
                 // CalShare's own check, every 20 seconds: answered here, it stays out of the
                 // request log, which it would otherwise fill.
-                if request.path == "/", request.headers[SelfProbe.tokenHeader] == token { return .text(200, "CalShare is running.") }
+                if request.path == "/", request.headers[SelfProbe.tokenHeader] == token { return .text(200, SelfProbe.answer) }
                 // Setup links for a Mac that already trusts the authority come here, so the
                 // profile can't be tampered with on the way.
                 return request.path.hasPrefix("/enroll/") ? enrollment.handle(request) : davHandler.handle(request)
@@ -842,8 +1091,10 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         }
         if httpServer == nil {
             let enrollment = self.enrollment!
+            let token = deliveryToken
             let server = HTTPServer(name: "HTTP", port: configuration.httpPort, identity: nil) { request in
-                enrollment.handle(request)
+                if request.path == "/", request.headers[SelfProbe.tokenHeader] == token { return .text(200, SelfProbe.answer) }
+                return enrollment.handle(request)
             }
             server.limits.maxBodyBytes = 64 * 1024
             observe(server, key: "http")
@@ -889,6 +1140,36 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         changed()
     }
 
+    /// A listener that neither comes up nor fails would never be tried again.
+    private func checkListeners() {
+        for (key, server) in [("https", httpsServer), ("http", httpServer)] {
+            guard let server, server.state.current == .starting else { startingSince[key] = nil; continue }
+            let since = startingSince[key] ?? Date()
+            startingSince[key] = since
+            guard Date().timeIntervalSince(since) > 30 else { continue }
+            startingSince[key] = nil
+            serverStateChanged(server, key: key, state: .failed("it didn't start within 30 s", addressInUse: false))
+        }
+    }
+
+    /// Reports requests that are still waiting for an answer long after they should be.
+    private func checkOverdueRequests() {
+        let overdue = httpsServer?.overdueRequests(after: options.overdueThreshold) ?? []
+        for item in overdue where !reportedOverdue.contains(item.since) {
+            fault(.slowRequest, "\(item.request) has had no answer for over \(Int(options.overdueThreshold)) s.")
+        }
+        reportedOverdue = Set(overdue.map(\.since))
+    }
+
+    /// Runs the checks that otherwise follow a timer, for tests.
+    func runChecks() { sync { regularChecks() } }
+
+    private func regularChecks() {
+        checkListeners()
+        checkOverdueRequests()
+        if let store, !store.isInPlace { checkStorage(reason: "its file was replaced") }
+    }
+
     private func restartServers() {
         // Whatever the restart was for, large transfers are checked again soon after.
         deliveryTestDue = true
@@ -924,7 +1205,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         let oldName = network.bonjourHostName
         network = fresh
         if !oldName.isEmpty, oldName != fresh.bonjourHostName {
-            record(.warning, "This Mac's network name changed from \(oldName) to \(fresh.bonjourHostName). Devices using the old name need a new setup profile.")
+            record(.warning, "This Mac's network name changed from \(oldName) to \(fresh.bonjourHostName). Devices using the old name need a new setup profile; this Mac doesn't.")
         }
         trackLANAddress()
         ensureCertificates()
@@ -1004,6 +1285,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             // The watcher follows the route to the Internet, which neither a new name for
             // this Mac nor Tailscale connecting has to change.
             self.networkChanged()
+            self.regularChecks()
             self.probe()
             self.saveClients()
         }
@@ -1072,16 +1354,12 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         guard running else { return }
         // Macs set up before this was recorded: remember them once they are seen.
         if !configuration.thisMacEnrolled, localMacClientSeen { applyConfiguration { $0.thisMacEnrolled = true } }
-        if store == nil {
-            openStore()
-            // A listener left from before the store closed (a restore or recovery that
-            // couldn't reopen it) still serves the closed store's handler; replace it.
-            if store != nil { httpsServer?.stop(); httpsServer = nil }
-        }
+        if settingsUnsaved { saveConfiguration() }
+        maintainDatabase()
         ensureCertificates()
         // Starts only what isn't running, such as a server that had no certificate at launch.
         startServers()
-        if options.advertiseBonjour, bonjour.status.current.error != nil { advertise() }
+        if options.advertiseBonjour, configuration.bonjourEnabled, bonjour.isIncomplete { bonjour.stop(); advertise() }
         backupIfNeeded()
         probe()
         testDelivery()
@@ -1094,7 +1372,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         let latest = backups.latest
         let hasData = ((try? store.users()) ?? []).isEmpty == false
         let stale = latest.map { Date().timeIntervalSince($0.date) > 3_600 } ?? true
-        guard hasData, stale, dirty.current || latest == nil else { return }
+        guard hasData, stale || lastBackupError != nil, dirty.current || latest == nil else { return }
         performBackup(kind: "auto")
     }
 
@@ -1103,14 +1381,26 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         lastBackupAttempt = Date()
         do {
             dirty.withLock { $0 = false }
-            try backups.create(from: store, kind: kind)
-            backups.prune(hourly: configuration.hourlyBackupsToKeep, daily: configuration.dailyBackupsToKeep)
+            func prune() { backups.prune(hourly: configuration.hourlyBackupsToKeep, daily: configuration.dailyBackupsToKeep) }
+            do { try backups.create(from: store, kind: kind) } catch let error as SQLiteError where error.isDiskFull {
+                // Older copies that are due to go may make enough room.
+                prune()
+                try backups.create(from: store, kind: kind)
+            } catch is BackupManager.FailedVerification {
+                // A copy is only as sound as the database: that gets mended, then copied again.
+                checkStorage(reason: "a backup of it failed verification", thoroughly: true)
+                guard let store = self.store else { throw BackupManager.FailedVerification() }
+                try backups.create(from: store, kind: kind)
+            }
+            prune()
+            if lastBackupError != nil, kind == "auto" { record(.success, "Backups are working again.") }
             lastBackupError = nil
+            reported["backup"] = nil
             if kind != "auto" { record(.success, "Backup created.") }
         } catch {
             dirty.withLock { $0 = true }
             lastBackupError = "\(error)"
-            record(.error, "Backup failed: \(error)")
+            recordOnce("backup", .error, "Backup failed: \(error)")
         }
     }
 
@@ -1124,6 +1414,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         guard !probeInFlight else { return }
         guard running, let port = activeHTTPSPort, let authority else { finishProbeWaiters(); return }
         probeInFlight = true
+        let setupPort = activeHTTPPort
         let address = network.primaryLANAddress
         let der = authority.certificateDER
         let token = deliveryToken
@@ -1131,7 +1422,9 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             let loopback = SelfProbe.run(port: port, authorityDER: der, token: token)
             // The second probe means nothing while the server can't answer at all.
             let lan = loopback ? address.map { SelfProbe.run(host: $0, port: port, authorityDER: der, token: token) } : nil
+            let setup = setupPort.map { SelfProbe.plain(port: $0, token: token) }
             guard let self else { return }
+            if let setupPort, let setup { self.queue.async { self.setupProbeFinished(port: setupPort, answered: setup) } }
             self.queue.async { self.probeFinished(port: port, loopback: loopback, address: address, lan: lan) }
         }
     }
@@ -1142,6 +1435,22 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         for waiter in waiters { waiter() }
     }
 
+    private func setupProbeFinished(port: UInt16, answered: Bool) {
+        guard running, activeHTTPPort == port else { return }
+        setupProbeFailures = answered ? 0 : setupProbeFailures + 1
+        guard Self.shouldRestart(afterFailures: setupProbeFailures) else { return }
+        record(.warning, "The device setup service stopped answering; restarting it.")
+        httpServer?.stop()
+        httpServer = nil
+        startServers()
+    }
+
+    /// After 2 failures, 4, 8, and so on, then every half hour: a restart that didn't help is
+    /// worth trying again, but less and less often.
+    static func shouldRestart(afterFailures failures: Int) -> Bool {
+        failures >= 2 && (failures % 90 == 0 || failures < 90 && failures & (failures - 1) == 0)
+    }
+
     private func probeFinished(port: UInt16, loopback: Bool, address: String?, lan: Bool?) {
         probeInFlight = false
         defer { finishProbeWaiters() }
@@ -1149,21 +1458,24 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         guard running, activeHTTPSPort == port else { changed(); return }
         if loopback {
             if probeFailures >= 2 { record(.success, "The server is answering again.") }
+            reported["probe"] = nil
             probeFailures = 0
         } else {
             probeFailures += 1
             log("Self-probe failed (\(probeFailures))", level: .warning)
-            if probeFailures == 2 {
-                record(.warning, "The server stopped answering; restarting it.")
+            if Self.shouldRestart(afterFailures: probeFailures) {
+                recordOnce("probe", .warning, "The server stopped answering; restarting it.")
+                // When restarting alone didn't help, its certificate may be why.
+                if probeFailures == 4 { ensureCertificates(force: true) }
                 restartServers()
             }
         }
         if let lan, address == network.primaryLANAddress {
             if lan != networkAccessible {
                 if !lan {
-                    record(.warning, "Devices can't connect: Something on this Mac is blocking incoming connections to CalShare.")
+                    record(.warning, "Other devices can't connect: Something on this Mac is blocking incoming connections to CalShare.")
                 } else if networkAccessible == false {
-                    record(.success, "Devices can connect again.")
+                    record(.success, "Other devices can connect again.")
                 }
             }
             networkAccessible = lan
@@ -1188,7 +1500,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         faults.add(kind, message, at: now)
         record(.warning, message)
         guard running, kind.restartMayHelp, faults.isBurst(since: lastFaultRestart) else { return }
-        restartForFaults("Several responses failed within a few minutes")
+        restartForFaults("Several responses failed within \(Int(FaultLedger.burstWindow / 60)) minutes")
     }
 
     // MARK: Logged errors
@@ -1291,11 +1603,12 @@ public final class Supervisor: @unchecked Sendable, Loggable {
 
     /// Looks at every finished request for signs that a device didn't get what it needed.
     private func requestFinished(_ entry: RequestLogEntry) {
-        if entry.status == 503 { storageErrorObserved() }
+        let storage = entry.status == 503 || entry.status == 507
+        if storage { storageErrorObserved() }
         let request = "\(entry.method) \(entry.path) from \(entry.remoteAddress)"
         // 501 is the right answer to a method CalShare doesn't have, not a failure of its own.
         if entry.status >= 500, entry.status != 501 {
-            fault(.serverError, "\(request) failed with status \(entry.status) (\(HTTPResponse.reason(entry.status))).")
+            fault(storage ? .storage : .serverError, "\(request) failed with status \(entry.status) (\(HTTPResponse.reason(entry.status))).")
         } else if entry.milliseconds > 30_000 {
             fault(.slowRequest, "\(request) took \(entry.milliseconds / 1000) s to answer.")
         }
@@ -1434,10 +1747,14 @@ public final class Supervisor: @unchecked Sendable, Loggable {
                 record(.info, "Restarting the server.")
                 restartServers()
             case .useNextFreePort:
-                let https = PortFinder.nextFree(after: configuration.httpsPort)
-                let http = PortFinder.nextFree(after: configuration.httpPort, avoiding: [https])
+                // Only a port that can't be used: moving the secure port along with the setup
+                // port would disconnect every device for nothing.
+                let old = configuration.httpsPort
+                let https = activeHTTPSPort != nil ? old : PortFinder.nextFree(after: old, avoiding: [configuration.httpPort])
+                let http = activeHTTPPort != nil ? configuration.httpPort : PortFinder.nextFree(after: configuration.httpPort, avoiding: [https])
                 applyConfiguration { $0.httpsPort = https; $0.httpPort = http }
-                record(.info, "Switched to ports \(https) (secure) and \(http) (setup).")
+                record(https == old ? .info : .warning, "Switched to ports \(https) (secure) and \(http) (setup)."
+                       + (https == old ? "" : " Devices already set up need a new setup profile."))
             case .reissueCertificate:
                 ensureCertificates(force: true)
             case .backupNow:
@@ -1487,12 +1804,23 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         new.customHostnames = new.customHostnames.filter { seenHostnames.insert($0).inserted }
         guard new != old else { return }
         configuration = new
-        do { try configurationStore.save(new) } catch { record(.error, "Settings could not be saved: \(error)") }
+        saveConfiguration()
         if new.httpsPort != old.httpsPort || new.httpPort != old.httpPort { restartServers() }
         if new.customHostnames != old.customHostnames { ensureCertificates() }
         if new.bonjourEnabled != old.bonjourEnabled { advertise() }
         if new.keepAwake != old.keepAwake { updateProcessActivity() }
         changed()
+    }
+
+    private func saveConfiguration() {
+        do {
+            try configurationStore.save(configuration)
+            settingsUnsaved = false
+        } catch {
+            // No card is about settings, so it goes on Sync Reliability; once, not every retry.
+            if !settingsUnsaved { fault(.loggedError, "Settings could not be saved: \(error). CalShare will retry.") }
+            settingsUnsaved = true
+        }
     }
 
     /// Moves the servers to new ports, first checking that each port that changes can be
@@ -1551,6 +1879,8 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         guard let store = sync({ store }), let user = try store.user(named: username) else { throw AccountError.store(.notFound) }
         try store.setPasswordHash(PasswordHasher.hash(password), for: user.id)
         sync { authenticator?.invalidateCache() }
+        // Going back to a backup from before this would have every device refused.
+        queue.async { self.performBackup(kind: "auto") }
         record(.info, "Changed the password for “\(username)”. Devices will ask for the new one.")
     }
 
@@ -1563,6 +1893,8 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         try store.deleteUser(user.id)
         enrollment.revokeTokens(for: username)
         sync { authenticator?.invalidateCache() }
+        // The one just taken still has the account.
+        queue.async { self.performBackup(kind: "auto") }
         record(.warning, "Deleted the account “\(username)”. A backup was taken first.")
     }
 
@@ -1693,7 +2025,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
     public func export(to folder: URL) throws -> Int {
         guard let store = sync({ store }) else { throw AccountError.notReady }
         let count = try Exporter.export(store: store, to: folder)
-        record(.success, "Exported \(count) calendars and address books to \(folder.lastPathComponent).")
+        record(.success, "Exported \(count) file\(count == 1 ? "" : "s"), one for each calendar, reminders list, and address book, to \(folder.lastPathComponent).")
         return count
     }
 
@@ -1737,11 +2069,20 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         var items: [ComponentHealth] = []
 
         // Server
+        let connections = httpsServer?.connectionCount ?? 0
         switch httpsServer?.state.current {
+        case .ready(let port)? where probeFailures >= 2:
+            items.append(.init(id: "server", title: "Calendar & Contacts Server", symbol: "server.rack", state: .error,
+                               summary: "Not answering on port \(port)",
+                               detail: "It's open, but CalShare's own checks get no answer. It's restarted automatically, less often each time.",
+                               fix: .restartServer, fixTitle: "Restart"))
+        case nil where store == nil && databaseHealth.0 == .error:
+            items.append(.init(id: "server", title: "Calendar & Contacts Server", symbol: "server.rack", state: .working,
+                               summary: "Waiting for the database", detail: "It starts once the database can be opened."))
         case .ready(let port)?:
             items.append(.init(id: "server", title: "Calendar & Contacts Server", symbol: "server.rack", state: .ok,
                                summary: "Running on port \(port)",
-                               detail: "\(httpsServer?.connectionCount ?? 0) open connection(s). Restarts automatically if it stops.",
+                               detail: "\(connections) open connection\(connections == 1 ? "" : "s"). Restarts automatically if it stops.",
                                fix: .restartServer, fixTitle: "Restart"))
         case .failed(let message, let inUse)?:
             items.append(.init(id: "server", title: "Calendar & Contacts Server", symbol: "server.rack", state: .error,
@@ -1760,7 +2101,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         switch httpServer?.state.current {
         case .ready(let port)?:
             items.append(.init(id: "setup", title: "Device Setup Service", symbol: "qrcode", state: .ok,
-                               summary: "Ready on port \(port)", detail: "Serves setup profiles and discovery redirects only — never calendar data."))
+                               summary: "Ready on port \(port)", detail: "Serves setup profiles, CalShare's certificate, and discovery redirects only — never calendar data."))
         default:
             let failing = restartAttempts["http", default: 0] > 0
             items.append(.init(id: "setup", title: "Device Setup Service", symbol: "qrcode", state: failing ? .warning : .working,
@@ -1789,7 +2130,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             case true?:
                 items.append(.init(id: "access", title: "Network Access", symbol: "network.badge.shield.half.filled", state: .ok,
                                    summary: "Reachable from other devices",
-                                   detail: "The server answers on \(lan), the way an iPhone or another Mac reaches it. Checked every 20 seconds.",
+                                   detail: "The server answers at \(lan), the address other devices on the network use. Checked every 20 seconds from this Mac, so it can't show a problem on the network itself.",
                                    fix: .checkNetworkAccess, fixTitle: "Check Now"))
             case false?:
                 items.append(.init(id: "access", title: "Network Access", symbol: "network.badge.shield.half.filled", state: .error,
@@ -1841,7 +2182,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
                                summary: name,
                                detail: lan.map { "This Mac is at \($0) on the local network\(network.tailscaleAddress.map { " and \($0) on Tailscale" } ?? "")." }
                                    ?? network.tailscaleAddress.map { "This Mac is at \($0) on Tailscale, with no local network connection." }
-                                   ?? "No local network connection. Devices can't sync with CalShare until this Mac reconnects to the network."))
+                                   ?? "No local network connection. Other devices can't sync with CalShare until this Mac reconnects to the network."))
         }
 
         // Bonjour
@@ -1858,9 +2199,15 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         }
 
         // Database
-        items.append(.init(id: "database", title: "Database", symbol: "cylinder.split.1x2", state: databaseHealth.0,
-                           summary: databaseHealth.1, detail: databaseHealth.2,
-                           fix: databaseHealth.0 == .ok ? nil : .repairDatabase, fixTitle: "Check & Repair"))
+        if diskIsLow, databaseHealth.0 == .ok {
+            items.append(.init(id: "database", title: "Database", symbol: "cylinder.split.1x2", state: .warning, summary: Self.diskAlmostFull,
+                               detail: "Once this Mac's disk is full, changes from devices and backups can't be saved. Free up some space.",
+                               fix: .repairDatabase, fixTitle: "Check Again"))
+        } else {
+            items.append(.init(id: "database", title: "Database", symbol: "cylinder.split.1x2", state: databaseHealth.0,
+                               summary: databaseHealth.1, detail: databaseHealth.2,
+                               fix: databaseHealth.0 == .ok ? nil : .repairDatabase, fixTitle: "Check & Repair"))
+        }
 
         // Backups
         let latest = backups.latest
@@ -1880,10 +2227,14 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         }
 
         // Accounts
-        let userCount = ((try? store?.users()) ?? []).count
+        // Not being able to read the accounts isn't having none.
+        guard let userCount = try? store?.users().count else {
+            items.append(.init(id: "accounts", title: "Accounts & Sign-In", symbol: "person.2", state: .working, summary: "Waiting for the database"))
+            return items
+        }
         let lockedOut = authenticator?.lockedOutAddresses ?? []
         items.append(.init(id: "accounts", title: "Accounts & Sign-In", symbol: "person.2", state: userCount == 0 ? .warning : (lockedOut.isEmpty ? .ok : .warning),
-                           summary: userCount == 0 ? "No accounts yet" : (lockedOut.isEmpty ? "\(userCount) account\(userCount == 1 ? "" : "s")" : "Blocked \(lockedOut.count) address(es) after failed sign-ins"),
+                           summary: userCount == 0 ? "No accounts yet" : (lockedOut.isEmpty ? "\(userCount) account\(userCount == 1 ? "" : "s")" : "Blocked \(lockedOut.count) address\(lockedOut.count == 1 ? "" : "es") after failed sign-ins"),
                            detail: lockedOut.isEmpty ? "Passwords are stored as salted PBKDF2 hashes. Repeated failed sign-ins are blocked." : lockedOut.joined(separator: ", "),
                            fix: lockedOut.isEmpty ? nil : .clearLockouts, fixTitle: "Unblock"))
         return items
@@ -1960,6 +2311,27 @@ public enum PortFinder {
 
 /// A synchronous HTTPS GET to the local server that trusts only CalShare's authority.
 enum SelfProbe {
+    static let answer = "CalShare is running."
+
+    /// Asks the setup listener for a sign of life. Straight over TCP: App Transport Security
+    /// would refuse it to URLSession.
+    static func plain(port: UInt16, token: String, timeout: TimeInterval = 10) -> Bool {
+        guard let port = NWEndpoint.Port(rawValue: port) else { return false }
+        let connection = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
+        defer { connection.cancel() }
+        let semaphore = DispatchSemaphore(value: 0)
+        let ok = Locked(false)
+        connection.stateUpdateHandler = { if case .failed = $0 { semaphore.signal() } }
+        connection.start(queue: DispatchQueue(label: "CalShare.SetupProbe"))
+        connection.send(content: Data("GET / HTTP/1.1\r\nHost: localhost\r\n\(tokenHeader): \(token)\r\nConnection: close\r\n\r\n".utf8), completion: .contentProcessed { _ in })
+        connection.receive(minimumIncompleteLength: 12, maximumLength: 4_096) { data, _, _, _ in
+            ok.withLock { $0 = data?.starts(with: Data("HTTP/1.1 200".utf8)) == true }
+            semaphore.signal()
+        }
+        _ = semaphore.wait(timeout: .now() + timeout)
+        return ok.current
+    }
+
     static let deliveryPath = "/.calshare/delivery-test"
     static let tokenHeader = "X-CalShare-Probe"
     /// Larger than the listing that once arrived cut off. Patterned, so a piece that arrives
