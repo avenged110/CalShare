@@ -98,6 +98,8 @@ final class AppModel: Loggable {
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
+        // Lets macOS wake the Mac's processor for several timers at once.
+        timer?.tolerance = 1
         // Coming back to CalShare, often from changing a firewall setting, checks again
         // at once rather than at the next timed check.
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -109,6 +111,8 @@ final class AppModel: Loggable {
 
     func stop() {
         timer?.invalidate()
+        // One may still be waiting for its deletion, and it holds a password.
+        removeLeftoverProfiles()
         supervisor.stop()
     }
 

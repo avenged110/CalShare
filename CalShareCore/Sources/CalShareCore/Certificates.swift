@@ -86,6 +86,14 @@ public struct CertificateMaterial: Sendable {
     public var addresses: [String]
 
     public var fingerprint: String { Hashing.fingerprint(certificateDER) }
+
+    /// The name the certificate was issued to, which those it signs must give as their issuer.
+    public var commonName: String? {
+        guard let certificate = SecCertificateCreateWithData(nil, certificateDER as CFData) else { return nil }
+        var name: CFString?
+        guard unsafe SecCertificateCopyCommonName(certificate, &name) == errSecSuccess else { return nil }
+        return name as String?
+    }
 }
 
 public enum CertificateBuilder {
@@ -331,14 +339,30 @@ public struct CertificateStore: Sendable {
         var addresses: [String]
     }
 
-    public func load(_ name: String) -> CertificateMaterial? {
+    /// The file is there and could be read, but what's in it isn't a certificate and key.
+    public struct DamagedFile: Error, CustomStringConvertible {
+        public var name: String
+        public var description: String { "The file \(name).json is damaged." }
+    }
+
+    /// The saved certificate, or nil if there is none. Throws when there is one that can't be
+    /// read or used: taken for none, an authority would be replaced, and every device would
+    /// have to be set up again.
+    public func load(_ name: String) throws -> CertificateMaterial? {
         let url = directory.appendingPathComponent("\(name).json")
-        guard let data = try? Data(contentsOf: url),
-              let record = try? JSONDecoder().decode(Record.self, from: data),
+        let data: Data
+        do { data = try Data(contentsOf: url) } catch CocoaError.fileReadNoSuchFile { return nil }
+        guard let record = try? JSONDecoder().decode(Record.self, from: data),
               let key = try? P256.Signing.PrivateKey(x963Representation: record.key),
-              SecCertificateCreateWithData(nil, record.certificate as CFData) != nil else { return nil }
+              SecCertificateCreateWithData(nil, record.certificate as CFData) != nil else { throw DamagedFile(name: name) }
         return CertificateMaterial(certificateDER: record.certificate, privateKey: key, notAfter: record.notAfter,
                                    names: record.names, addresses: record.addresses)
+    }
+
+    /// Renames a damaged file out of the way, keeping it.
+    public func setAside(_ name: String) throws {
+        let url = directory.appendingPathComponent("\(name).json")
+        try FileManager.default.moveItem(at: url, to: directory.appendingPathComponent("\(name)-damaged-\(UUID().uuidString.prefix(8)).json"))
     }
 
     public func save(_ material: CertificateMaterial, as name: String) throws {

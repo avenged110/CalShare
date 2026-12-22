@@ -81,23 +81,36 @@ public enum HTTPDate {
 
 public enum XMLEscape {
     public static func text(_ string: String) -> String {
-        var out = ""
-        out.reserveCapacity(string.utf8.count)
-        for scalar in string.unicodeScalars {
-            switch scalar {
-            case "&": out += "&amp;"
-            case "<": out += "&lt;"
-            case ">": out += "&gt;"
-            case "\"": out += "&quot;"
-            case "'": out += "&apos;"
-            case "\t", "\n", "\r": out.unicodeScalars.append(scalar)
-            default:
-                // Characters XML 1.0 cannot carry at all are dropped rather than emitted.
-                if scalar.value < 0x20 || (0xFFFE...0xFFFF).contains(scalar.value) { continue }
-                out.unicodeScalars.append(scalar)
+        // By bytes, several times as fast as by characters: every byte that needs anything
+        // done is ASCII, but for U+FFFE and U+FFFF.
+        let bytes = Array(string.utf8)
+        var out: [UInt8] = []
+        /// The start of the bytes not yet copied, which go over unchanged in one run.
+        var pending = 0
+        func replace(_ index: Int, length: Int = 1, with replacement: String) {
+            if out.isEmpty { out.reserveCapacity(bytes.count + bytes.count / 8 + 16) }
+            out.append(contentsOf: bytes[pending..<index])
+            out.append(contentsOf: replacement.utf8)
+            pending = index + length
+        }
+        for (index, byte) in bytes.enumerated() {
+            switch byte {
+            case UInt8(ascii: "&"): replace(index, with: "&amp;")
+            case UInt8(ascii: "<"): replace(index, with: "&lt;")
+            case UInt8(ascii: ">"): replace(index, with: "&gt;")
+            case UInt8(ascii: "\""): replace(index, with: "&quot;")
+            case UInt8(ascii: "'"): replace(index, with: "&apos;")
+            case 0x09, 0x0A, 0x0D: break
+            // Characters XML 1.0 cannot carry at all are dropped rather than emitted.
+            case 0..<0x20: replace(index, with: "")
+            case 0xEF where index + 2 < bytes.count && bytes[index + 1] == 0xBF && bytes[index + 2] >= 0xBE:
+                replace(index, length: 3, with: "")
+            default: break
             }
         }
-        return out
+        if pending == 0 { return string }
+        out.append(contentsOf: bytes[pending...])
+        return String(decoding: out, as: UTF8.self)
     }
 }
 

@@ -58,6 +58,9 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
     /// returned unfiltered rather than left out, so no device silently loses it.
     public let onUnreadableResource = Locked<(@Sendable (String) -> Void)?>(nil)
     private let reportedUnreadable = Locked<Set<String>>([])
+    /// The version (ETag) of each item, by ID, that has been read through, so a query that
+    /// doesn't need to parse items still finds unreadable ones, but parses each only once.
+    private let readThrough = Locked<[Int64: String]>([:])
     public let clients = Locked<[String: ClientRecord]>([:])
 
     static let syncTokenPrefix = "http://calshare.app/ns/sync/"
@@ -93,8 +96,9 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
                                     digest: response.body.count >= RepeatDetector.minimumBytes ? SHA256.hash(data: response.body).description : "")
         // Depth and response size show what a client actually asked for and got, which is
         // what tells a full listing of a collection apart from a quick property check.
-        let depth = request.headers["Depth"].map { ", Depth \($0)" } ?? ""
-        let size = response.body.isEmpty ? "" : ", \(ByteCountFormatter.string(fromByteCount: Int64(response.body.count), countStyle: .file))"
+        // Computed, so neither is made unless the message is logged.
+        var depth: String { request.headers["Depth"].map { ", Depth \($0)" } ?? "" }
+        var size: String { response.body.isEmpty ? "" : ", \(ByteCountFormatter.string(fromByteCount: Int64(response.body.count), countStyle: .file))" }
         log("\(request.method) \(request.path) → \(response.status) (\(elapsed) ms\(depth)\(size), \(authenticatedUser ?? "-"), \(userAgent))", level: .debug)
         if let user = authenticatedUser { recordClient(user: user, userAgent: userAgent, address: request.remoteAddress) }
         onRequest.current?(entry)
@@ -1157,13 +1161,28 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         guard root.name == "VCALENDAR" else { return multistatus { _ in } }
         let objectFilter = root.compFilters.count == 1 ? root.compFilters.first : nil
 
+        // The usual query, for one kind of component in a time range, is answered by the
+        // store alone: nothing in the items has to be parsed, or read unless it's asked for.
+        let indexAnswers = root.propFilters.isEmpty && objectFilter.map {
+            !$0.isNotDefined && $0.propFilters.isEmpty && $0.compFilters.isEmpty && ICalendar.objectComponents.contains($0.name)
+        } ?? root.compFilters.isEmpty
+
         let candidates: [(User, DAVCollection, DAVResource)]
         switch node {
         case .collection(let user, let collection) where collection.kind == .calendar:
             let component = objectFilter.flatMap { $0.isNotDefined ? nil : $0.name }
             let range = objectFilter?.timeRange
             candidates = try store.resources(collectionID: collection.id, component: component,
-                                             overlapping: range?.0, range?.1).map { (user, collection, $0) }
+                                             overlapping: range?.0, range?.1,
+                                             withContents: !indexAnswers || needsContents(request)).map { (user, collection, $0) }
+            if indexAnswers {
+                try reportUnreadable(among: candidates.map(\.2), in: collection)
+                return multistatus { writer in
+                    for (user, collection, resource) in candidates {
+                        writeResponse(&writer, node: .object(user, collection, resource.uri, resource), request: request, context: context)
+                    }
+                }
+            }
         case .object(let user, let collection, _, let resource?):
             candidates = [(user, collection, resource)]
         default:
@@ -1178,10 +1197,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
                     filter.isNotDefined || !ICalendar.objectComponents.contains(filter.name) || filter.timeRange.map { Self.overlaps(resource, $0.0, $0.1) } ?? true
                 }) else { continue }
                 let calendar: ContentComponent
-                do {
-                    guard let text = String(data: resource.data, encoding: .utf8) else { throw UnreadableResource.notUTF8 }
-                    calendar = try ICalendar.parseCalendar(text)
-                } catch {
+                do { calendar = try Self.parseCalendar(resource.data) } catch {
                     reportUnreadable(collection, resource, error)
                     writeResponse(&writer, node: .object(user, collection, resource.uri, resource), request: request, context: context)
                     continue
@@ -1277,8 +1293,9 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             newToken = changes.newToken
             // Only what changed is read: an incremental sync of one edited event shouldn't
             // load every event and contact photo in the collection.
+            let withContents = needsContents(request)
             for uri in Set(changed + deleted) {
-                if let resource = try store.resource(collectionID: collection.id, uri: uri) { resources[uri] = resource }
+                if let resource = try store.resource(collectionID: collection.id, uri: uri, withContents: withContents) { resources[uri] = resource }
             }
         }
         var updatedCollection = collection
@@ -1356,6 +1373,24 @@ enum UnreadableResource: Error, CustomStringConvertible {
 }
 
 extension DAVHandler {
+    fileprivate static func parseCalendar(_ data: Data) throws -> ContentComponent {
+        guard let text = String(data: data, encoding: .utf8) else { throw UnreadableResource.notUTF8 }
+        return try ICalendar.parseCalendar(text)
+    }
+
+    /// Reads through the calendar items not read since they last changed, and reports any
+    /// that can't be. `resources` may be without their contents.
+    fileprivate func reportUnreadable(among resources: [DAVResource], in collection: DAVCollection) throws {
+        let known = readThrough.current
+        var read: [Int64: String] = [:]
+        for resource in resources where known[resource.id] != resource.etag {
+            guard let current = resource.data.isEmpty ? try store.resource(collectionID: collection.id, uri: resource.uri) : resource else { continue }
+            do { _ = try Self.parseCalendar(current.data) } catch { reportUnreadable(collection, current, error) }
+            read[current.id] = current.etag
+        }
+        if !read.isEmpty { readThrough.withLock { $0.merge(read) { $1 } } }
+    }
+
     fileprivate func reportUnreadable(_ collection: DAVCollection, _ resource: DAVResource, _ error: any Error) {
         let key = "\(collection.id)/\(resource.uri)/\(resource.etag)"
         guard reportedUnreadable.withLock({ $0.insert(key).inserted }) else { return }

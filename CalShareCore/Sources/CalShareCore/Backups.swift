@@ -49,7 +49,12 @@ public final class BackupManager: @unchecked Sendable, Loggable {
         }.sorted { $0.date > $1.date }
     }
 
-    public var latest: BackupRecord? { list().first }
+    /// The newest backup. One dated in the future, made while the clock was ahead, doesn't
+    /// count: it would hold off every backup until the clock caught up.
+    public var latest: BackupRecord? {
+        let limit = Date().addingTimeInterval(60)
+        return list().first { $0.date <= limit }
+    }
 
     /// Writes and verifies a backup. Throws if the copy cannot be verified.
     @discardableResult
@@ -103,9 +108,10 @@ public final class BackupManager: @unchecked Sendable, Loggable {
             keep.formUnion(records.filter { $0.kind == kind }.prefix(10).map(\.url))
         }
         if let newest = records.first { keep.insert(newest.url) }
-        // Sidecars that earlier versions left behind after verifying.
+        // Unfinished copies, from quitting partway, and sidecars that earlier versions left
+        // behind after verifying. Backups are made one at a time, so none is in use here.
         let strays = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        for stray in strays where stray.lastPathComponent.hasSuffix(".partial-shm") || stray.lastPathComponent.hasSuffix(".partial-wal") {
+        for stray in strays where stray.pathExtension == "partial" || stray.lastPathComponent.hasSuffix(".partial-shm") || stray.lastPathComponent.hasSuffix(".partial-wal") {
             try? FileManager.default.removeItem(at: stray)
         }
         for record in records where !keep.contains(record.url) {
@@ -164,6 +170,10 @@ public enum Exporter {
     static func sanitize(_ name: String) -> String {
         let cleaned = name.map { "/:\\\0".contains($0) ? "-" : $0 }
         let result = String(cleaned).trimmingCharacters(in: .whitespacesAndNewlines)
-        return result.isEmpty || result.hasPrefix(".") ? "Untitled" : result
+        if result.isEmpty || result.hasPrefix(".") { return "Untitled" }
+        // A file name holds 255 bytes; this leaves room for a number and the extension.
+        var short = result
+        while short.utf8.count > 200 { short.removeLast() }
+        return short
     }
 }

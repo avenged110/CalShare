@@ -33,13 +33,15 @@ public enum SQLValue: Sendable, Equatable {
 }
 
 public struct SQLRow: Sendable {
-    let columns: [String: SQLValue]
+    /// Where each column is in `values`; one copy, shared by every row of a result.
+    let columns: [String: Int]
+    let values: [SQLValue]
 
-    public subscript(_ name: String) -> SQLValue { columns[name] ?? .null }
+    public subscript(_ name: String) -> SQLValue { columns[name].map { values[$0] } ?? .null }
 
     public func int(_ name: String) -> Int64 {
         if case .int(let value) = self[name] { return value }
-        if case .double(let value) = self[name] { return Int64(value) }
+        if case .double(let value) = self[name] { return Int64(exactly: value.rounded(.towardZero)) ?? 0 }
         return 0
     }
 
@@ -134,16 +136,13 @@ public struct SQLRow: Sendable {
                 // Read once per statement rather than once per row.
                 let columnCount = unsafe sqlite3_column_count(statement)
                 let names = (0..<columnCount).map { unsafe String(cString: sqlite3_column_name(statement, $0)) }
+                let columns = Dictionary(names.enumerated().map { ($1, $0) }, uniquingKeysWith: { $1 })
                 while true {
                     let result = unsafe sqlite3_step(statement)
                     if result == SQLITE_DONE { break }
                     guard result == SQLITE_ROW else { throw error(result) }
-                    var columns: [String: SQLValue] = [:]
-                    columns.reserveCapacity(names.count)
-                    for (index, name) in names.enumerated() {
-                        columns[name] = unsafe value(statement, Int32(index))
-                    }
-                    rows.append(SQLRow(columns: columns))
+                    let values = (0..<columnCount).map { unsafe value(statement, $0) }
+                    rows.append(SQLRow(columns: columns, values: values))
                 }
                 return rows
             }

@@ -79,7 +79,7 @@ public enum XMLRequestParser {
         let delegate = Delegate()
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = true
-        parser.shouldReportNamespacePrefixes = false
+        parser.shouldReportNamespacePrefixes = true
         parser.shouldResolveExternalEntities = false
         // XMLParser holds its delegate unowned(unsafe), so the delegate's lifetime is made
         // explicit across the parse rather than left to where it is last used.
@@ -98,6 +98,8 @@ public enum XMLRequestParser {
         var root: XMLElementNode?
         var stack: [XMLElementNode] = []
         var tooDeep = false
+        /// What each prefix stands for, innermost last, for attributes that use one.
+        private var prefixes: [String: [String]] = [:]
         /// Set by any DTD content: a request body never needs one.
         var sawDeclaration = false
 
@@ -117,13 +119,23 @@ public enum XMLRequestParser {
             return nil
         }
 
+        func parser(_ parser: XMLParser, didStartMappingPrefix prefix: String, toURI namespaceURI: String) {
+            prefixes[prefix, default: []].append(namespaceURI)
+        }
+        func parser(_ parser: XMLParser, didEndMappingPrefix prefix: String) { _ = prefixes[prefix]?.popLast() }
+
         func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                     qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
             guard !sawDeclaration else { return }
             guard stack.count < 64 else { tooDeep = true; parser.abortParsing(); return }
             let node = XMLElementNode(qname: QName(namespaceURI ?? "", elementName))
             node.attributes = attributeDict
-            let attributes = attributeDict.sorted { $0.key < $1.key }.map { " \($0.key)=\"\(XMLEscape.text($0.value))\"" }.joined()
+            var attributes = attributeDict.sorted { $0.key < $1.key }.map { " \($0.key)=\"\(XMLEscape.text($0.value))\"" }.joined()
+            // A stored property leaves the document that declared its attributes' prefixes, so
+            // each is declared again where it's used.
+            for prefix in Set(attributeDict.keys.compactMap { $0.contains(":") ? $0.prefix { $0 != ":" } : nil }).sorted() where prefix != "xml" {
+                if let namespace = prefixes[String(prefix)]?.last { attributes += " xmlns:\(prefix)=\"\(XMLEscape.text(namespace))\"" }
+            }
             for ancestor in stack { ancestor.innerXML += "<\(elementName) xmlns=\"\(XMLEscape.text(namespaceURI ?? ""))\"\(attributes)>" }
             if let parent = stack.last { parent.children.append(node) } else { root = node }
             stack.append(node)

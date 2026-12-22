@@ -222,7 +222,7 @@ import Testing
         let store = CertificateStore(directory: Fixtures.temporaryDirectory())
         let authority = try CertificateBuilder.makeAuthority(commonName: "A")
         try store.save(authority, as: "authority")
-        let loaded = try #require(store.load("authority"))
+        let loaded = try #require(try store.load("authority"))
         #expect(loaded.certificateDER == authority.certificateDER)
         #expect(loaded.privateKey.rawRepresentation == authority.privateKey.rawRepresentation)
         let attributes = try FileManager.default.attributesOfItem(atPath: store.directory.appendingPathComponent("authority.json").path)

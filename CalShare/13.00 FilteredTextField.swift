@@ -79,24 +79,30 @@ struct FilteredTextField: NSViewRepresentable {
         context.coordinator.parent = self
         field.placeholderString = placeholder
         field.isEnabled = context.environment.isEnabled
-        // Never write into a field being edited: AppKit would reset its field editor and
-        // lose the cursor. While editing, the delegate keeps `text` current anyway.
+        // Never write what was typed back into a field being edited: AppKit would reset its
+        // field editor and lose the cursor. A value that didn't come from the field, such as
+        // a refused port put back, replaces what's there even then.
         let editing = field.currentEditor() != nil
-        if !editing && field.stringValue != text { field.stringValue = text }
+        if (!editing || text != context.coordinator.typed) && field.stringValue != text { field.stringValue = text }
+        context.coordinator.typed = text
     }
 
     @MainActor
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: FilteredTextField
-        init(_ parent: FilteredTextField) { self.parent = parent }
+        /// The text as the field and its owner last agreed on it.
+        var typed: String
+        init(_ parent: FilteredTextField) { self.parent = parent; typed = parent.text }
 
         func controlTextDidChange(_ notification: Notification) {
             guard let field = notification.object as? NSTextField else { return }
+            typed = field.stringValue
             parent.text = field.stringValue
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
             if selector == #selector(NSResponder.insertNewline(_:)), let onSubmit = parent.onSubmit {
+                typed = control.stringValue
                 parent.text = control.stringValue
                 onSubmit()
                 return true

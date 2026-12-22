@@ -46,7 +46,8 @@ public struct HTTPRequest: Sendable {
     /// The path portion of the target, accepting absolute-form targets too.
     public var path: String {
         var value = target
-        if let schemeRange = value.range(of: "://") {
+        // Only a target that doesn't start with "/" has a scheme; "://" later on is in its query.
+        if !value.hasPrefix("/"), let schemeRange = value.range(of: "://") {
             let afterScheme = value[schemeRange.upperBound...]
             value = afterScheme.firstIndex(of: "/").map { String(afterScheme[$0...]) } ?? "/"
         }

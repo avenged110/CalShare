@@ -136,7 +136,8 @@ struct BackupsView: View {
 
     private func export(to folder: URL) {
         exporting = true
-        let stamp = Date().formatted(.iso8601.year().month().day())
+        // Today's date here: the format's own time zone is GMT, which is tomorrow by evening.
+        let stamp = Date().formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
         let destination = folder.appendingPathComponent("CalShare Export \(stamp)", isDirectory: true)
         Task {
             let count = await model.run("Export Failed") { [supervisor = model.supervisor] in

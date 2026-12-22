@@ -97,6 +97,7 @@ struct RepeatDetector {
         if seen.count > 500 { seen = seen.filter { !$0.value.allSatisfy { now.timeIntervalSince($0) >= Self.window } } }
         guard dates.count >= Self.threshold else { return false }
         if let last = reported[key], now.timeIntervalSince(last) < Self.window { return false }
+        reported = reported.filter { now.timeIntervalSince($0.value) < Self.window }
         reported[key] = now
         return true
     }

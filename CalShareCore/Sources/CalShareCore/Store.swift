@@ -118,7 +118,7 @@ public enum StoreError: Error, Equatable, CustomStringConvertible {
 
 public final class Store: @unchecked Sendable {
     public let db: SQLiteConnection
-    public static let schemaVersion = 4
+    public static let schemaVersion = 5
     /// Notified (on an arbitrary queue) after every committed change, for the dashboard.
     public let onChange = Locked<(@Sendable () -> Void)?>(nil)
 
@@ -254,7 +254,30 @@ public final class Store: @unchecked Sendable {
                 );
                 """)
             }
+            if version < 5 {
+                // Every change first drops the item's older one, by name. Without this, that
+                // reads the collection's whole log, so writes slow down as it grows.
+                try db.execute("CREATE INDEX IF NOT EXISTS changes_uri ON changes(collection_id, uri);")
+                try recomputeOccurrences()
+            }
             try db.execute("PRAGMA user_version = \(Self.schemaVersion)")
+        }
+    }
+
+    /// Works out the dates of repeating items again. Earlier versions stored too early a last
+    /// date for some rules (the 31st of each month, February 29), or too late a first one,
+    /// which left occurrences out of a limited range. The items themselves don't change.
+    private func recomputeOccurrences() throws {
+        let ids = try db.query("""
+            SELECT id FROM resources WHERE component != 'VCARD'
+            AND (instr(data, CAST('RRULE' AS BLOB)) > 0 OR instr(data, CAST('RDATE' AS BLOB)) > 0)
+            """).map { $0.int("id") }
+        for id in ids {
+            guard let row = try db.queryOne("SELECT data FROM resources WHERE id = ?", [.int(id)]),
+                  let info = try? ICalendar.validate(row.data("data")) else { continue }
+            try db.run("UPDATE resources SET first_occurrence = ?, last_occurrence = ? WHERE id = ?",
+                       [info.firstOccurrence.map { .double($0.timeIntervalSince1970) } ?? .null,
+                        info.lastOccurrence.map { .double($0.timeIntervalSince1970) } ?? .null, .int(id)])
         }
     }
 
@@ -619,20 +642,24 @@ public final class Store: @unchecked Sendable {
     /// Every resource in a collection without its contents (`data` is empty), for listings
     /// that report only metadata such as ETags.
     public func resourcesWithoutData(collectionID: Int64) throws -> [DAVResource] {
-        try db.query("""
-            SELECT id, collection_id, uri, etag, size, component, uid, first_occurrence, last_occurrence, modified_at
-            FROM resources WHERE collection_id = ? ORDER BY uri
-            """, [.int(collectionID)]).map(resource(from:))
+        try db.query("SELECT \(Self.metadataColumns) FROM resources WHERE collection_id = ? ORDER BY uri",
+                     [.int(collectionID)]).map(resource(from:))
     }
 
-    public func resource(collectionID: Int64, uri: String) throws -> DAVResource? {
-        try db.queryOne("SELECT * FROM resources WHERE collection_id = ? AND uri = ?",
+    /// Every column but the contents.
+    private static let metadataColumns = "id, collection_id, uri, etag, size, component, uid, first_occurrence, last_occurrence, modified_at"
+
+    /// One resource; its `data` is empty unless `withContents`.
+    public func resource(collectionID: Int64, uri: String, withContents: Bool = true) throws -> DAVResource? {
+        try db.queryOne("SELECT \(withContents ? "*" : Self.metadataColumns) FROM resources WHERE collection_id = ? AND uri = ?",
                         [.int(collectionID), .text(uri)]).map(resource(from:))
     }
 
-    /// Resources whose indexed span overlaps [start, end); nil bounds are open.
-    public func resources(collectionID: Int64, component: String?, overlapping start: Date?, _ end: Date?) throws -> [DAVResource] {
-        var sql = "SELECT * FROM resources WHERE collection_id = ?"
+    /// Resources whose indexed span overlaps [start, end); nil bounds are open. Their `data`
+    /// is empty unless `withContents`.
+    public func resources(collectionID: Int64, component: String?, overlapping start: Date?, _ end: Date?,
+                          withContents: Bool = true) throws -> [DAVResource] {
+        var sql = "SELECT \(withContents ? "*" : Self.metadataColumns) FROM resources WHERE collection_id = ?"
         var parameters: [SQLValue] = [.int(collectionID)]
         if let component { sql += " AND component = ?"; parameters.append(.text(component)) }
         if let end { sql += " AND (first_occurrence IS NULL OR first_occurrence < ?)"; parameters.append(.double(end.timeIntervalSince1970)) }

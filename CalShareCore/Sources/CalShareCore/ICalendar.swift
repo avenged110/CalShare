@@ -102,30 +102,50 @@ public enum ICalendar {
         }
         guard let begin = start ?? end else { return (nil, nil) }
         let slack: TimeInterval = (begin.isFloating ? 50_400 : 0)
-        let firstDate = begin.date.addingTimeInterval(-slack)
+        var firstDate = begin.date.addingTimeInterval(-slack)
+        var unbounded = false
         let instanceLength = max(0, (end?.date.timeIntervalSince(begin.date)) ?? duration)
         var lastDate = (end?.date ?? begin.date.addingTimeInterval(duration)).addingTimeInterval(slack)
 
         if let rrule = component.property("RRULE")?.value {
-            guard let bound = recurrenceBound(rrule, start: begin.date, timezones: timezones) else {
-                return (firstDate, nil)
+            // Its day of the month as written, which decides whether every month has it.
+            let written = component.property("DTSTART") ?? component.property("DUE")
+            if let bound = recurrenceBound(rrule, start: begin.date, startDay: written.flatMap(monthAndDay), timezones: timezones) {
+                lastDate = max(lastDate, bound.addingTimeInterval(instanceLength + slack))
+            } else {
+                unbounded = true
             }
-            lastDate = max(lastDate, bound.addingTimeInterval(instanceLength + slack))
         }
         for rdate in component.properties("RDATE") {
             for piece in rdate.value.split(separator: ",") {
+                // A date, or a period: a start, then its end or its length.
+                let period = piece.split(separator: "/")
                 var single = rdate
-                single.value = String(piece.split(separator: "/").first ?? piece)
-                if let parsed = timezones.date(for: single) {
-                    lastDate = max(lastDate, parsed.date.addingTimeInterval(instanceLength + slack + 50_400))
+                single.value = String(period.first ?? piece)
+                guard let parsed = timezones.date(for: single) else { continue }
+                var length = instanceLength
+                if period.count == 2 {
+                    single.value = String(period[1])
+                    if let own = parseDuration(single.value) ?? timezones.date(for: single)?.date.timeIntervalSince(parsed.date) {
+                        length = max(length, own)
+                    }
                 }
+                // An added date can come before the first one.
+                firstDate = min(firstDate, parsed.date.addingTimeInterval(-slack - 50_400))
+                lastDate = max(lastDate, parsed.date.addingTimeInterval(length + slack + 50_400))
             }
         }
-        return (firstDate, lastDate)
+        return (firstDate, unbounded ? nil : lastDate)
+    }
+
+    private static func monthAndDay(_ property: ContentProperty) -> (month: Int, day: Int)? {
+        let digits = property.value.trimmingCharacters(in: .whitespaces).prefix(8)
+        guard digits.count == 8, let month = Int(digits.dropFirst(4).prefix(2)), let day = Int(digits.suffix(2)) else { return nil }
+        return (month, day)
     }
 
     /// An upper bound for the last occurrence start of an RRULE, or nil if unbounded.
-    static func recurrenceBound(_ rule: String, start: Date, timezones: TimeZoneResolver) -> Date? {
+    static func recurrenceBound(_ rule: String, start: Date, startDay: (month: Int, day: Int)?, timezones: TimeZoneResolver) -> Date? {
         var parts: [String: String] = [:]
         for piece in rule.split(separator: ";") {
             let pair = piece.split(separator: "=", maxSplits: 1)
@@ -133,27 +153,66 @@ public enum ICalendar {
         }
         if let until = parts["UNTIL"] {
             let property = ContentProperty(name: "UNTIL", group: nil, parameters: [:], value: until)
-            return timezones.date(for: property).map { $0.date.addingTimeInterval(50_400) }
+            // A bare date takes in that whole day.
+            return timezones.date(for: property).map { $0.date.addingTimeInterval(50_400 + ($0.isDateOnly ? 86_400 : 0)) }
         }
-        guard let countText = parts["COUNT"], let count = Double(countText) else { return nil }
-        let interval = Double(parts["INTERVAL"] ?? "1") ?? 1
-        let period: TimeInterval
-        switch parts["FREQ"]?.uppercased() {
-        case "SECONDLY": period = 1
-        case "MINUTELY": period = 60
-        case "HOURLY": period = 3_600
-        case "DAILY": period = 86_400
-        case "WEEKLY": period = 7 * 86_400
-        case "MONTHLY": period = 31 * 86_400
-        case "YEARLY": period = 366 * 86_400
+        guard let count = parts["COUNT"].flatMap({ Int($0) }), count > 0,
+              let interval = Int(parts["INTERVAL"] ?? "1"), interval > 0,
+              let gap = longestGap(parts, interval: interval, startDay: startDay) else { return nil }
+        // One period more than the count, since the first can start partway through its own.
+        let seconds = (Double(count) + 1) * gap
+        guard seconds < 200 * 366 * 86_400 else { return nil }
+        return start.addingTimeInterval(seconds + 86_400)
+    }
+
+    private static let weekdays: Set<Substring> = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+
+    /// The longest an RRULE can go between occurrences, for rules that have one in every
+    /// period; nil for the rest, which can skip periods: the 31st of a month, February 29,
+    /// a fifth Monday, Friday the 13th. Those count as unbounded, since a bound that falls
+    /// short would hide real occurrences from a device that syncs a limited range.
+    private static func longestGap(_ parts: [String: String], interval: Int, startDay: (month: Int, day: Int)?) -> TimeInterval? {
+        guard parts["RSCALE"] == nil else { return nil }
+        let day: TimeInterval = 86_400
+        let every = Double(interval)
+        var rules = Set(parts.keys.filter { $0.hasPrefix("BY") })
+        func values(_ name: String) -> [Substring] { (parts[name] ?? "").uppercased().split(separator: ",").map { $0 } }
+        func numbers(_ name: String) -> [Int] { values(name).compactMap { Int($0) } }
+        if rules.remove("BYSETPOS") != nil {
+            // The first or last of a set that's never empty always exists.
+            guard !rules.isEmpty, numbers("BYSETPOS").contains(where: { abs($0) == 1 }) else { return nil }
+        }
+        /// Whether some listed weekday comes in every period: any (MO), or up to the `most`th (2MO, -1FR).
+        func hasWeekday(upTo most: Int) -> Bool {
+            values("BYDAY").contains { value in
+                guard weekdays.contains(value.suffix(2)) else { return false }
+                let ordinal = value.dropLast(2)
+                return ordinal.isEmpty || Int(ordinal).map { (1...most).contains(abs($0)) } ?? false
+            }
+        }
+        let hasMonthDay = numbers("BYMONTHDAY").contains { (1...28).contains(abs($0)) }
+        let hasMonth = numbers("BYMONTH").contains { (1...12).contains($0) }
+        let startDayIsInEveryMonth = startDay.map { $0.day <= 28 } ?? false
+        switch (parts["FREQ"]?.uppercased(), rules) {
+        case ("SECONDLY", []): return every
+        case ("MINUTELY", []): return every * 60
+        case ("HOURLY", []): return every * 3_600
+        case ("DAILY", []): return every * day
+        case ("DAILY", ["BYDAY"]) where interval == 1 && hasWeekday(upTo: 1): return 7 * day
+        case ("WEEKLY", []): return every * 7 * day
+        case ("WEEKLY", ["BYDAY"]) where hasWeekday(upTo: 1): return every * 7 * day
+        case ("MONTHLY", []) where startDayIsInEveryMonth,
+             ("MONTHLY", ["BYDAY"]) where hasWeekday(upTo: 4),
+             ("MONTHLY", ["BYMONTHDAY"]) where hasMonthDay:
+            return every * 31 * day
+        case ("YEARLY", []) where startDay.map({ $0 != (2, 29) }) ?? false,
+             ("YEARLY", ["BYDAY"]) where hasWeekday(upTo: 52),
+             ("YEARLY", ["BYMONTH"]) where hasMonth && startDayIsInEveryMonth,
+             ("YEARLY", ["BYMONTH", "BYDAY"]) where hasMonth && hasWeekday(upTo: 4),
+             ("YEARLY", ["BYMONTH", "BYMONTHDAY"]) where hasMonth && hasMonthDay:
+            return every * 366 * day
         default: return nil
         }
-        // BY* rules can skip whole periods (the 31st of a month, February 29th), so they get
-        // a generous multiplier; the bound only needs to be safe, not tight.
-        let hasByRules = parts.keys.contains { $0.hasPrefix("BY") }
-        let factor: Double = hasByRules ? 4 : 1
-        let seconds = min(count * interval * period * factor, 200 * 366 * 86_400)
-        return start.addingTimeInterval(seconds + 86_400)
     }
 
     public static func parseDuration(_ text: String) -> TimeInterval? {
@@ -191,7 +250,9 @@ public enum ICalendar {
         merged.properties = [
             ContentProperty(name: "VERSION", group: nil, parameters: [:], value: "2.0"),
             ContentProperty(name: "PRODID", group: nil, parameters: [:], value: "-//CalShare//CalShare 1.0//EN"),
-            ContentProperty(name: "X-WR-CALNAME", group: nil, parameters: [:], value: name),
+            ContentProperty(name: "X-WR-CALNAME", group: nil, parameters: [:],
+                            // On one line: a line break in the name would end the property.
+                            value: name.components(separatedBy: .newlines).joined(separator: " ")),
         ]
         var seenZones = Set<String>()
         for data in resources {

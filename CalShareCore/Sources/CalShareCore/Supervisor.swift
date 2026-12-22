@@ -413,7 +413,11 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             network = NetworkEnvironment.snapshot()
             migrateAutomaticIdentity()
             trackLANAddress()
+            // Closing the database removes its log, so one still here means CalShare didn't
+            // quit normally, and may have changes that no backup has.
+            let unfinished = ((try? FileManager.default.attributesOfItem(atPath: paths.database.path + "-wal"))?[.size] as? Int ?? 0) > 0
             openStore()
+            if unfinished { dirty.withLock { $0 = true } }
             ensureCertificates()
             startServers()
             advertise()
@@ -716,7 +720,14 @@ public final class Supervisor: @unchecked Sendable, Loggable {
     private func ensureCertificates(force: Bool = false) {
         do {
             var authorityIsNew = false
-            if authority == nil { authority = certificateStore.load("authority") }
+            if authority == nil {
+                do { authority = try certificateStore.load("authority") } catch let error as CertificateStore.DamagedFile {
+                    // Kept, in case it can be put right by hand. A file that merely can't be
+                    // read is left alone, and maintenance tries again.
+                    try certificateStore.setAside("authority")
+                    record(.error, "The certificate authority couldn't be used, so it was set aside: \(error)")
+                }
+            }
             var authorityReason: String?
             if let current = authority {
                 if current.notAfter < Date().addingTimeInterval(30 * 86_400) { authorityReason = "the old one expires soon" }
@@ -728,18 +739,22 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             }
             if authority == nil || authorityReason != nil {
                 let name = "CalShare Local Authority (\(network.computerName.isEmpty ? "Mac" : network.computerName))"
-                authority = try CertificateBuilder.makeAuthority(
+                let created = try CertificateBuilder.makeAuthority(
                     commonName: name, permittedNames: NameConstraints.names(customHostnames: configuration.customHostnames))
-                try certificateStore.save(authority!, as: "authority")
+                // Saved before it's used: one lost at the next launch would leave every
+                // device set up with it unable to connect.
+                try certificateStore.save(created, as: "authority")
+                authority = created
                 try Data(name.utf8).write(to: paths.certificates.appendingPathComponent("authority-name.txt"), options: .atomic)
                 authorityIsNew = true
                 serverCertificate = nil
                 record(.info, "Created a new certificate authority for this Mac\(authorityReason.map { ", because \($0)" } ?? "").")
             }
             guard let authority else { return }
-            let authorityName = (try? String(contentsOf: paths.certificates.appendingPathComponent("authority-name.txt"), encoding: .utf8))
+            // From the certificate itself; the file is only a copy, and could be out of step.
+            let authorityName = authority.commonName ?? (try? String(contentsOf: paths.certificates.appendingPathComponent("authority-name.txt"), encoding: .utf8))
                 ?? "CalShare Local Authority"
-            if serverCertificate == nil, !authorityIsNew { serverCertificate = certificateStore.load("server") }
+            if serverCertificate == nil, !authorityIsNew { serverCertificate = try? certificateStore.load("server") }
             let names = desiredNames
             let addresses = desiredAddresses
             var reason: String?
@@ -806,6 +821,9 @@ public final class Supervisor: @unchecked Sendable, Loggable {
                 if request.path == SelfProbe.deliveryPath {
                     return request.headers[SelfProbe.tokenHeader] == token ? SelfProbe.deliveryResponse : .text(404, "Not Found")
                 }
+                // CalShare's own check, every 20 seconds: answered here, it stays out of the
+                // request log, which it would otherwise fill.
+                if request.path == "/", request.headers[SelfProbe.tokenHeader] == token { return .text(200, "CalShare is running.") }
                 // Setup links for a Mac that already trusts the authority come here, so the
                 // profile can't be tampered with on the way.
                 return request.path.hasPrefix("/enroll/") ? enrollment.handle(request) : davHandler.handle(request)
@@ -1045,6 +1063,9 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         davHandler?.clients.current.values.contains { $0.platform.hasPrefix("macOS") && network.isLocal($0.remoteAddress) } ?? false
     }
 
+    /// Runs a maintenance pass now, for tests.
+    func runMaintenance() { sync { maintenance() } }
+
     private func maintenance() {
         guard running else { return }
         // Macs set up before this was recorded: remember them once they are seen.
@@ -1054,9 +1075,11 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             // A listener left from before the store closed (a restore or recovery that
             // couldn't reopen it) still serves the closed store's handler; replace it.
             if store != nil { httpsServer?.stop(); httpsServer = nil }
-            startServers()
         }
         ensureCertificates()
+        // Starts only what isn't running, such as a server that had no certificate at launch.
+        startServers()
+        if options.advertiseBonjour, bonjour.status.current.error != nil { advertise() }
         backupIfNeeded()
         probe()
         testDelivery()
@@ -1101,10 +1124,11 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         probeInFlight = true
         let address = network.primaryLANAddress
         let der = authority.certificateDER
+        let token = deliveryToken
         probeQueue.async { [weak self] in
-            let loopback = SelfProbe.run(port: port, authorityDER: der)
+            let loopback = SelfProbe.run(port: port, authorityDER: der, token: token)
             // The second probe means nothing while the server can't answer at all.
-            let lan = loopback ? address.map { SelfProbe.run(host: $0, port: port, authorityDER: der) } : nil
+            let lan = loopback ? address.map { SelfProbe.run(host: $0, port: port, authorityDER: der, token: token) } : nil
             guard let self else { return }
             self.queue.async { self.probeFinished(port: port, loopback: loopback, address: address, lan: lan) }
         }
@@ -1983,7 +2007,7 @@ enum SelfProbe {
         }
     }
 
-    static func run(host: String = "127.0.0.1", port: UInt16, authorityDER: Data, timeout: TimeInterval = 10) -> Bool {
+    static func run(host: String = "127.0.0.1", port: UInt16, authorityDER: Data, token: String = "", timeout: TimeInterval = 10) -> Bool {
         guard let authority = SecCertificateCreateWithData(nil, authorityDER as CFData),
               let url = URL(string: "https://\(host.contains(":") ? "[\(host)]" : host):\(port)/") else { return false }
         let configuration = URLSessionConfiguration.ephemeral
@@ -1992,7 +2016,9 @@ enum SelfProbe {
         defer { session.invalidateAndCancel() }
         let semaphore = DispatchSemaphore(value: 0)
         let ok = Locked(false)
-        session.dataTask(with: url) { _, response, _ in
+        var request = URLRequest(url: url)
+        request.setValue(token, forHTTPHeaderField: tokenHeader)
+        session.dataTask(with: request) { _, response, _ in
             ok.withLock { $0 = (response as? HTTPURLResponse)?.statusCode == 200 }
             semaphore.signal()
         }.resume()
