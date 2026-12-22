@@ -106,7 +106,7 @@ struct SidebarStatusFooter: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let state = model.hasLoaded ? model.snapshot.overallState : .working
+        let state = model.overallState
         let revealed = model.statusRevealed
         HStack(spacing: 8) {
             SymbolBadge(systemName: revealed ? state.glyph : "gear", color: revealed ? state.color : .gray, diameter: 22)

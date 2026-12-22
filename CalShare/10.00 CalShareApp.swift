@@ -123,12 +123,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, Loggable {
 
     override init() {
         Preferences.registerDefaults()
-        // The observer turns unexpected errors into a dashboard warning, whether or not
-        // the debug log is on.
         Logger.bootstrap(.init(fileName: "CalShare.log",
                                destination: .applicationSupport,
-                               isEnabled: { Preferences.loggingEnabled },
-                               observer: Supervisor.logObserver))
+                               isEnabled: { Preferences.loggingEnabled }))
         Logger.prepareLogDirectory()
         // A fixed-size single-window app has no use for window tabbing, and leaving it on
         // adds "Show Tab Bar" and "Merge All Windows" to the menus.
@@ -164,7 +161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, Loggable {
         log("Launched to the \(Preferences.launchTo == .dashboard ? "dashboard" : "menu bar")")
     }
 
-    /// The server keeps running with the window closed; the menu bar item reopens it.
+    /// The menu bar item stays with the window closed, and reopens it.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

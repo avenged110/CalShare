@@ -9,7 +9,7 @@
 
 import Foundation
 
-public struct BackupRecord: Sendable, Equatable, Identifiable, Hashable {
+public struct BackupRecord: Sendable, Codable, Equatable, Identifiable, Hashable {
     public var id: URL { url }
     public var url: URL
     public var date: Date
@@ -124,14 +124,19 @@ public final class BackupManager: @unchecked Sendable, Loggable {
         }
     }
 
-    /// Keeps the newest `hourly` automatic backups from the last day, one per day for
-    /// `daily` days, and the ten newest of each other kind.
+    /// Keeps the three newest automatic backups, the newest of each of the last `hourly` hours
+    /// that has any, one per day for `daily` days, and the ten newest of each other kind. By
+    /// the hour, so that many in a row, as from restarts, can't push out the rest of the day's.
     public func prune(hourly: Int, daily: Int) {
         let records = list()
         var keep = Set<URL>()
         let automatic = records.filter { $0.kind == "auto" }
         let dayAgo = Date().addingTimeInterval(-86_400)
-        keep.formUnion(automatic.filter { $0.date > dayAgo }.prefix(max(hourly, 1)).map(\.url))
+        keep.formUnion(automatic.prefix(3).map(\.url))
+        var hours = Set<Int>()
+        for record in automatic where record.date > dayAgo && hours.count < max(hourly, 1) {
+            if hours.insert(Int(record.date.timeIntervalSince1970 / 3_600)).inserted { keep.insert(record.url) }
+        }
         var days = Set<String>()
         let dayFormatter = DateFormatter()
         dayFormatter.dateFormat = "yyyyMMdd"

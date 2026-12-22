@@ -11,7 +11,7 @@ import Foundation
 import Network
 import SystemConfiguration
 
-public struct NetworkSnapshot: Sendable, Equatable {
+public struct NetworkSnapshot: Sendable, Codable, Equatable {
     /// "Johns-MacBook-Pro" (without .local).
     public var localHostName: String
     /// Human-readable computer name, "John's MacBook Pro".
@@ -49,8 +49,8 @@ public struct NetworkSnapshot: Sendable, Equatable {
     public var tailscaleAddress: String? { usableAddresses.first { $0.isTailscale && $0.family == .ipv4 }?.address }
 }
 
-public struct InterfaceAddress: Sendable, Equatable, Hashable {
-    public enum Family: Sendable { case ipv4, ipv6 }
+public struct InterfaceAddress: Sendable, Codable, Equatable, Hashable {
+    public enum Family: Sendable, Codable { case ipv4, ipv6 }
     public var interface: String
     public var address: String
     public var family: Family

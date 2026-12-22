@@ -63,7 +63,7 @@ final class MenuBarItem {
             appName: "CalShare",
             icon: { [weak self] in
                 guard let self else { return .symbol(.menuBar("calendar.and.person")) }
-                let state = model.hasLoaded ? model.snapshot.overallState : .working
+                let state = model.overallState
                 let name = state >= HealthState.warning && model.statusRevealed
                     ? "calendar.badge.exclamationmark" : "calendar.and.person"
                 return .symbol(.menuBar(name), fallbackTitle: "CalShare")
@@ -85,7 +85,7 @@ final class MenuBarItem {
         let snapshot = model.snapshot
         var elements: [MenuElement] = []
         if model.statusRevealed {
-            elements.append(.info(OverallStatus.title(for: model.hasLoaded ? snapshot.overallState : .working)))
+            elements.append(.info(OverallStatus.title(for: model.overallState)))
             if let port = snapshot.httpsPort {
                 elements.append(.info("\(snapshot.deviceHostname):\(port)"))
             }
@@ -106,7 +106,7 @@ final class MenuBarItem {
             .separator,
             .action(id: "settings", title: "Settings…", key: ",") { [model] in model.show(.settings) },
             .separator,
-            .quit(title: "Quit CalShare (Stops Syncing)"),
+            .quit(title: "Quit CalShare"),
         ]
         return elements
     }

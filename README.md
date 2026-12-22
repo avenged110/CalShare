@@ -8,7 +8,8 @@ A macOS 15 application for locally syncing calendars, contacts, and reminders wi
 - Server self-heals where possible. Listeners restart with backoff, a self-probe restarts a stuck server, a damaged database is repaired or restored from the newest verified backup (along with any newer items that can still be read), and damaged settings or certificate authority files are recovered from a second copy.
 - Encrypted connections from a private certificate authority generated on your Mac; certificates are reissued automatically.
 - Optionally create multiple accounts, each with their own content. Keep your data on your own devices and network.
-- Optionally show CalShare in the MenuBar. Since the application must be running for devices to sync, you can also optionally close the application to the MenuBar (removing it from the Dock), and have it launch directly to the MenuBar as well.
+- The server runs in CalShare Helper, a background application inside CalShare that starts when you log in, so devices sync whether or not CalShare itself is open. macOS restarts it if it ever quits unexpectedly, and it restarts itself if it stops responding or CalShare is updated.
+- Optionally show CalShare in the MenuBar. You can also optionally close the application to the MenuBar (removing it from the Dock), and have it launch directly to the MenuBar as well.
 - Automatic, verified backups every hour when anything has changed, with one-click restore. Export every calendar and address book to .ics and .vcf files.
 - Share calendars and reminders lists between accounts, for viewing only or for editing, from the Accounts page. Everyone with access syncs the same content, while each account keeps its own name and color for it.
 - Invitations/scheduling between accounts, shared address books, and attachments are not supported at this time.
@@ -23,14 +24,22 @@ CalShare is not signed with an Apple Developer ID and is not notarized. To launc
 xattr -dr com.apple.quarantine "/Applications/CalShare.app"
 ```
 
-On first launch, you must grant CalShare "Local Network" permission either from Apple's TCC popup alert or in System Settings > Privacy & Security > Local Network in order for the server to be discoverable and reachable.
+On first launch, you must grant CalShare Helper "Local Network" permission either from Apple's TCC popup alert or in System Settings > Privacy & Security > Local Network in order for the server to be discoverable and reachable.
 
-Because CalShare can only serve content to clients while it's running, it is highly recommended that you enable the settings to launch the application at login and keep the server awake at all times (attached displays can still sleep, even if the Mac itself does not).
+macOS will also notify you that CalShare added a background item. That is CalShare Helper; it must stay turned on in System Settings > General > Login Items & Extensions for devices to sync. If you use a firewall such as Little Snitch, allow incoming connections for CalShare Helper rather than for CalShare.
+
+Because CalShare Helper can only serve content to clients while the Mac is awake and you are logged in, it is highly recommended that you enable the setting to keep the server awake at all times (attached displays can still sleep, even if the Mac itself does not).
+
+When you upgrade from a version without CalShare Helper, your data is moved to it the first time you open CalShare, and devices don't need to be set up again. The original files are kept for 30 days in a folder named "Before CalShare Helper" in CalShare's container.
+
+To uninstall, turn off "Run CalShare Helper" in CalShare's Settings, quit CalShare, and then move it to the Trash.
+
+If you build CalShare yourself, choose your own signing certificate for both the CalShare and CalShare Helper targets. CalShare and its helper only accept connections from each other, which they verify by that certificate.
 
 ## System Requirements and Security
 
 - macOS 15.6.0 or later, Apple Silicon only.
-- "Local Network" permission via Apple's TCC system.
+- "Local Network" permission for CalShare Helper via Apple's TCC system.
 - Sandboxed, uses Apple's Hardened Runtime, and is compliant with Swift 6 (Strict Concurrency and Strict Memory Safety); built against Xcode 26.3.
 - Clients must support TLS 1.3 to be able to authenticate with CalShare.
 - Clients sync while the server (the host Mac) is awake and reachable on the local network (using the Mac's `.local` name); to sync away from home, add a remote hostname that reaches the host Mac (for example a Tailscale name) in Settings.

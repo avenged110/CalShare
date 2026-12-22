@@ -1,7 +1,12 @@
-# CalShare — Background Service Plan (staged, not started)
+# CalShare — Background Service Plan (implemented in build 7)
 
-Status: **investigation complete, nothing implemented.** Written 2026-10-11 against build 25
-(1.0.0). This is the follow-up to PLAN.md §2's "Considered and deferred: a separate launchd
+Status: **implemented 2026-12-22 in 1.1.0 build 7**, as CalShare Helper. What follows is the plan
+as written beforehand, and differs from what was built: the code is the reference (HelperApp,
+HelperManager, HelperService, HelperConnection, HelperGuard, and DataHandover.swift). Most
+notably, the helper is named CalShare Helper (`app.CalShare.Helper`), and existing data is
+handed over rather than reset.
+
+Written 2026-10-11 against build 25 (1.0.0). This is the follow-up to PLAN.md §2's "Considered and deferred: a separate launchd
 agent". No data migration is needed: the current data is disposable, so the user runs
 Settings › Testing › Reset for Testing on the old build and sets the new build up from scratch.
 

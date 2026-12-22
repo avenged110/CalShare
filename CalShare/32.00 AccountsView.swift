@@ -49,7 +49,7 @@ struct AccountsView: View {
             "Delete the Account “\(account.username)”?",
             "All of its calendars, reminders, and contacts will be removed from this server\(shares ? ", including from the accounts it shares them with" : ""). A backup is taken first. Devices signed in to it stop syncing, but keep their copies until the CalShare profile or account is removed from them.",
             action: "Delete Account", role: .destructive) { [model] in
-                Task { _ = await model.run("Couldn't Delete the Account") { [supervisor = model.supervisor] in try supervisor.deleteAccount(account.username) } }
+                Task { _ = await model.run("Couldn't Delete the Account") { [server = model.server] in try await server.deleteAccount(account.username) } }
             })
     }
 
@@ -63,8 +63,8 @@ struct AccountsView: View {
     private func resetPassword(_ account: AccountSummary) {
         let password = RandomToken.password()
         Task {
-            if await model.run("Couldn't Change the Password", { [supervisor = model.supervisor] in
-                try supervisor.setPassword(password, for: account.username)
+            if await model.run("Couldn't Change the Password", { [server = model.server] in
+                try await server.setPassword(password, for: account.username)
             }) != nil {
                 passwordReveal = PasswordReveal(username: account.username, password: password, isNew: false)
             }
@@ -270,8 +270,8 @@ struct ShareSheet: View {
         let (id, earlier) = (target.id, lastChange)
         lastChange = Task {
             await earlier?.value
-            if await model.run("Couldn't Change Sharing", { [supervisor = model.supervisor] in
-                try supervisor.setShare(of: id, with: username, access: access)
+            if await model.run("Couldn't Change Sharing", { [server = model.server] in
+                try await server.setShare(of: id, with: username, access: access)
             }) == nil { chosen[username] = .some(previous) }
         }
     }
@@ -321,8 +321,8 @@ struct NewAccountSheet: View {
         let (username, displayName) = (username, displayName)
         let password = AccountFields.effectivePassword(password, generated: generatedPassword)
         Task {
-            let created = await model.run("Couldn't Create the Account") { [supervisor = model.supervisor] in
-                try supervisor.createAccount(username: username, displayName: displayName, password: password)
+            let created = await model.run("Couldn't Create the Account") { [server = model.server] in
+                try await server.createAccount(username: username, displayName: displayName, password: password)
             }
             working = false
             if created != nil {

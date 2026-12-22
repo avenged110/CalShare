@@ -2,9 +2,9 @@
 // Copyright © 2026 avenged110.
 // SPDX-License-Identifier: GPL-3.0-only
 //
-// The bridge between the dashboard and the Supervisor. The Supervisor does all of the work
-// on its own queues; this model holds the latest snapshot for SwiftUI and turns button
-// presses into Supervisor calls, off the main thread where they could block.
+// The bridge between the dashboard and CalShare Helper, whose Supervisor does all of the work.
+// This model holds the latest snapshot for SwiftUI and turns button presses into requests to
+// the helper.
 
 import AppKit
 import CalShareCore
@@ -46,7 +46,7 @@ enum SidebarItem: String, Hashable, CaseIterable, Identifiable {
 final class AppModel: Loggable {
     static let logTag = "[Model]"
 
-    let supervisor = Supervisor()
+    let helper: HelperManager
     var snapshot = SupervisorSnapshot()
     var hasLoaded = false
     var selection = SidebarItem.overview
@@ -63,7 +63,6 @@ final class AppModel: Loggable {
     var setupReachedChecks = false
     /// The fixes in progress, so their buttons can show it.
     var workingFixes: Set<FixAction> = []
-    private let notifier = ProblemNotifier()
     /// Every alert in the app; shown by the AlertHostView in front.
     let alerts = AlertQueue()
     /// Sheets on screen, so alerts attach to the sheet rather than the window behind it.
@@ -77,88 +76,213 @@ final class AppModel: Loggable {
     /// Whether pages show the server's real status (see `setupReachedChecks`).
     var statusRevealed: Bool { !hasLoaded || snapshot.configuration.setupCompleted || setupReachedChecks }
 
+    init() {
+        // Both come from the connection's own queue.
+        let model = Locked<WeakModel>(WeakModel())
+        helper = HelperManager(onChange: { Task { @MainActor in model.current.value?.refresh() } },
+                               onShowOverview: { Task { @MainActor in model.current.value?.show(.overview) } })
+        model.withLock { $0.value = self }
+    }
+
+    private struct WeakModel: Sendable { weak var value: AppModel? }
+
+    /// The server's end: every request to CalShare Helper goes through it.
+    var server: HelperConnection { helper.connection }
+
     func start() {
-        notifier.onOpen = { [weak self] in self?.show(.overview) }
-        supervisor.onUpdate.withLock { handler in
-            handler = { [weak self] in Task { @MainActor in self?.refresh() } }
-        }
-        // Straight from the watchdog's queue: if the main thread is what's waiting on the
-        // Supervisor, this notification is the only sign of it.
-        supervisor.onStall.withLock { handler in
-            handler = { [weak self] since in
-                if let since { ProblemNotifier.postStall(since: since) } else { ProblemNotifier.withdrawStall() }
-                Task { @MainActor in self?.applyStall() }
-            }
-        }
-        supervisor.start()
+        helper.onShowOverview = { [weak self] in self?.show(.overview) }
+        helper.onHandover = { [weak self] in self?.handedOver($0) }
         removeLeftoverProfiles()
         refresh()
         // A slow tick picks up what changes without telling the model, such as connection
-        // counts, and gives the problem notifier its sense of time.
+        // counts, and notices a helper that has stopped.
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
         // Lets macOS wake the Mac's processor for several timers at once.
         timer?.tolerance = 1
+        let center = NotificationCenter.default
         // Coming back to CalShare, often from changing a firewall setting, checks again
         // at once rather than at the next timed check.
-        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            // Straight to the Supervisor: a background check, not a button press, so no
-            // button shows it as working.
-            self?.supervisor.perform(.checkNetworkAccess)
-        }
-    }
-
-    func stop() {
-        timer?.invalidate()
-        // One may still be waiting for its deletion, and it holds a password.
-        removeLeftoverProfiles()
-        supervisor.stop()
-    }
-
-    /// Fetches a snapshot off the main thread; bursts of requests collapse into one follow-up.
-    func refresh() {
-        if refreshInFlight { refreshAgain = true; return }
-        refreshInFlight = true
-        let supervisor = supervisor
-        Task.detached(priority: .userInitiated) {
-            let snapshot = supervisor.snapshot()
-            await MainActor.run { [weak self] in
+        center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
                 guard let self else { return }
-                // Only a changed snapshot is published: every page reading it re-renders,
-                // and most refreshes (the timer's, a burst of syncs) bring nothing new.
-                if snapshot != self.snapshot { self.snapshot = snapshot }
-                self.applyStall()
-                if !self.hasLoaded {
-                    self.hasLoaded = true
-                    if !snapshot.configuration.setupCompleted { self.showSetupAssistant = true }
-                    else { self.notifier.requestAuthorization() }
-                }
-                self.notifier.update(snapshot)
-                self.refreshInFlight = false
-                if self.refreshAgain {
-                    self.refreshAgain = false
-                    self.refresh()
-                }
+                self.refresh()
+                // Straight to the server: a background check, not a button press, so no
+                // button shows it as working.
+                if self.helper.isRunning { try? await self.server.perform(.checkNetworkAccess) }
+            }
+        }
+        // The helper posts no notification for what the dashboard in front already shows.
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSApplication.didResignActiveNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.reportDashboard() }
             }
         }
     }
 
-    /// While the Supervisor isn't responding, its last report can't be trusted: a card
-    /// saying so goes at the front of the health list, which turns the overall status,
-    /// the menu bar, and the Overview's summary to an error. It goes once it responds.
-    private func applyStall() {
-        var updated = snapshot
-        updated.health.removeAll { $0.id == ProblemNotifier.stallID }
-        if let since = supervisor.stalledSince {
-            let time = since.formatted(date: .omitted, time: .shortened)
-            updated.health.insert(ComponentHealth(
-                id: ProblemNotifier.stallID, title: "CalShare", symbol: "exclamationmark.triangle", state: .error,
-                summary: "Not responding since \(time)",
-                detail: "CalShare stopped responding internally, so the status shown may be out of date and new problems may not be reported. Quitting and reopening CalShare usually fixes it."),
-                at: 0)
+    /// CalShare quits; the server runs on in CalShare Helper.
+    func stop() {
+        timer?.invalidate()
+        // One may still be waiting for its deletion, and it holds a password.
+        removeLeftoverProfiles()
+        saveEditsNow()
+        server.close()
+    }
+
+    @ObservationIgnored private var reportedInFront = false
+
+    private func reportDashboard() {
+        let inFront = NSApp.isActive && Self.dashboardWindow?.isKeyWindow == true
+        guard inFront != reportedInFront, helper.isRunning else { return }
+        reportedInFront = inFront
+        Task { try? await server.setDashboardInFront(inFront) }
+    }
+
+    /// Carries over what the app itself kept, and says what became of an older version's data.
+    private func handedOver(_ outcome: DataHandover.Outcome) {
+        switch outcome {
+        case .nothing: break
+        case .handedOver:
+            Preferences.settingsToHandOver = true
+        case .setAside(let folder):
+            present(.confirm("Data from an Older Version Wasn't Used",
+                             "CalShare Helper already has data, so what an older version of CalShare saved separately was moved to the folder “\(folder.lastPathComponent)”. It isn't deleted.",
+                             action: "Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) })
         }
-        if updated != snapshot { snapshot = updated }
+    }
+
+    /// Tried until it works, before the first snapshot shows the settings.
+    private func handOverSettings() async {
+        guard Preferences.settingsToHandOver else { return }
+        let old = ServerConfiguration()
+        var new = old
+        (new.notifyAboutProblems, new.debugLogging) = (Preferences.notifyAboutProblems, Preferences.loggingEnabled)
+        do {
+            try await server.updateConfiguration(from: old, to: new)
+            Preferences.settingsToHandOver = false
+        } catch { log("Handing over the settings failed: \(error)", level: .warning) }
+    }
+
+    /// Fetches a snapshot; bursts of requests collapse into one follow-up.
+    func refresh() {
+        if refreshInFlight { refreshAgain = true; return }
+        refreshInFlight = true
+        Task {
+            await fetch()
+            refreshInFlight = false
+            if refreshAgain {
+                refreshAgain = false
+                refresh()
+            }
+        }
+    }
+
+    private func fetch() async {
+        // Whatever answers on a new connection may be another version, so it's greeted first.
+        if !helper.isRunning || !server.isOpen {
+            await helper.ensureRunning()
+            // A new connection to a helper that knows nothing of the dashboard yet.
+            reportedInFront = false
+        }
+        guard helper.isRunning else { return showHelperProblem() }
+        await handOverSettings()
+        do {
+            let snapshot = try await server.snapshot()
+            helper.noteAnswer()
+            failingSince = nil
+            serverSnapshot = snapshot
+            publish(snapshot)
+            if !hasLoaded {
+                hasLoaded = true
+                if !snapshot.configuration.setupCompleted { showSetupAssistant = true }
+            }
+            reportDashboard()
+        } catch HelperError.timedOut {
+            // Either the server is stuck, which the helper says and sees to, or the helper is
+            // frozen as a whole, which only registering it again can fix.
+            await helper.ensureRunning()
+            showHelperProblem()
+        } catch {
+            // Usually a restart that's over in a moment; ensureRunning sees to anything else.
+            try? await Task.sleep(for: .milliseconds(200))
+            await helper.ensureRunning()
+            showHelperProblem()
+            if helper.isRunning, failingSince.map({ Date().timeIntervalSince($0) < 2 }) ?? true { refreshAgain = true }
+        }
+    }
+
+    /// The server's last snapshot as it arrived, for editing its settings.
+    @ObservationIgnored private var serverSnapshot = SupervisorSnapshot()
+    /// Since when no snapshot could be had.
+    @ObservationIgnored private var failingSince: Date?
+
+    /// While the helper isn't running, its last report can't be trusted: every component waits,
+    /// and a card saying why goes at the front, which turns the overall status, the menu bar,
+    /// and the Overview's summary with it. A restart that's over in a few seconds shows nothing.
+    private func showHelperProblem() {
+        let since = failingSince ?? Date()
+        failingSince = since
+        let problem = helperProblem
+        guard problem != nil || Date().timeIntervalSince(since) > 8 else { return }
+        var updated = serverSnapshot
+        if !helper.serverMayRun {
+            updated.httpsPort = nil
+            updated.httpPort = nil
+            updated.health = ComponentHealth.placeholders.map { item in
+                var item = item
+                item.summary = "Waiting for CalShare Helper"
+                return item
+            }
+        }
+        publish(updated)
+    }
+
+    private func publish(_ snapshot: SupervisorSnapshot) {
+        var snapshot = snapshot
+        if let problem = helperProblem {
+            snapshot.health.insert(ComponentHealth(id: Self.helperID, title: "CalShare Helper", symbol: "gearshape.2", state: problem.state,
+                                                   summary: problem.summary, detail: problem.detail), at: 0)
+        }
+        // Only a changed snapshot is published: every page reading it re-renders, and most
+        // refreshes (the timer's, a burst of syncs) bring nothing new.
+        if snapshot != self.snapshot { self.snapshot = snapshot }
+    }
+
+    static let helperID = "helper"
+
+    /// Starting up, until the first report or a problem that keeps one from coming.
+    var overallState: HealthState { hasLoaded || helperProblem != nil ? snapshot.overallState : .working }
+
+    /// What's wrong with the helper itself, if anything.
+    var helperProblem: HelperProblem? { HelperProblem(helper.state, stalledSince: helper.stalledSince) }
+
+    /// The button on the helper's card.
+    func resolveHelperProblem(_ action: HelperProblem.Action) {
+        switch action {
+        case .tryAgain:
+            Task {
+                await helper.tryAgain()
+                refresh()
+            }
+        case .turnOn: setHelperEnabled(true)
+        case .startOver:
+            present(.confirm("Start Over with an Empty Server?",
+                             "You'll need to create accounts and set up each device again. Devices keep the copies they have until then.",
+                             action: "Start Over", role: .destructive) { [weak self] in
+                self?.helper.startOver()
+                self?.refresh()
+            })
+        case .openLoginItems: SMAppService.openSystemSettingsLoginItems()
+        case .quit: NSApp.terminatePastSheets()
+        }
+    }
+
+    func setHelperEnabled(_ enabled: Bool) {
+        Task {
+            await helper.setEnabled(enabled)
+            refresh()
+        }
     }
 
     /// Account names in use, for checking a new name as it is typed.
@@ -179,9 +303,7 @@ final class AppModel: Loggable {
         if fix == .trustOnThisMac {
             _ = await trustAuthorityOnThisMac()
         } else {
-            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                supervisor.perform(fix) { done.resume() }
-            }
+            _ = await run("Couldn't Do That") { [server] in try await server.perform(fix) }
         }
         let remaining = Duration.seconds(2) - (ContinuousClock.now - started)
         if remaining > .zero { try? await Task.sleep(for: remaining) }
@@ -191,21 +313,47 @@ final class AppModel: Loggable {
 
     /// Runs Verify Data; `completion` runs on the main actor.
     func verifyData(completion: @escaping @MainActor (Result<VerificationReport, any Error>) -> Void) {
-        supervisor.verifyData { result in
-            Task { @MainActor in
-                completion(result)
-                self.refresh()
-            }
+        Task {
+            do { completion(.success(try await server.verifyData())) } catch { completion(.failure(error)) }
+            refresh()
         }
     }
 
-    /// Called when setup finishes, the moment notifications become useful.
-    func setupFinished() {
-        notifier.requestAuthorization()
+    func updateConfiguration(_ mutate: @escaping @Sendable (inout ServerConfiguration) -> Void) {
+        // One after another, each starting from the one before, so that quick changes to the same
+        // setting neither overtake nor undo each other.
+        let old = unsaved?.new ?? serverSnapshot.configuration
+        var new = old
+        mutate(&new)
+        guard new != old else { return }
+        editCount += 1
+        unsaved = (unsaved?.old ?? old, new)
+        lastEdit = Task { [edit = editCount, previous = lastEdit, new] in
+            await previous?.value
+            let saved = await run("Couldn't Change the Setting") { [server] in try await server.updateConfiguration(from: old, to: new) } != nil
+            if edit == editCount {
+                unsaved = nil
+                if saved { serverSnapshot.configuration = new }
+            }
+            refresh()
+        }
     }
 
-    func updateConfiguration(_ mutate: @escaping @Sendable (inout ServerConfiguration) -> Void) {
-        supervisor.updateConfiguration(mutate)
+    /// The changes to settings that haven't reached the helper: from what, and to what.
+    @ObservationIgnored private var unsaved: (old: ServerConfiguration, new: ServerConfiguration)?
+    @ObservationIgnored private var lastEdit: Task<Void, Never>?
+    @ObservationIgnored private var editCount = 0
+
+    /// A setting changed right before quitting is sent before CalShare is gone. Off the main
+    /// thread, which waits here: there's no later.
+    private func saveEditsNow() {
+        guard let unsaved else { return }
+        let done = DispatchSemaphore(value: 0)
+        Task.detached { [server] in
+            try? await server.updateConfiguration(from: unsaved.old, to: unsaved.new)
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + 2)
     }
 
     func present(_ alert: HostAlert) {
@@ -236,10 +384,10 @@ final class AppModel: Loggable {
     /// Set by the dashboard view, which has the SwiftUI environment's openWindow.
     var openWindowAction: ((String) -> Void)?
 
-    /// Runs a blocking Supervisor call off the main thread and reports failures as alerts.
-    func run<T: Sendable>(_ title: String, _ work: @escaping @Sendable () throws -> T) async -> T? {
+    /// Makes a request to the helper and reports failures as alerts.
+    func run<T: Sendable>(_ title: String, _ work: @escaping @Sendable () async throws -> T) async -> T? {
         do {
-            return try await Task.detached(priority: .userInitiated) { try work() }.value
+            return try await work()
         } catch {
             present(.notice(title, String(describing: error)))
             return nil
@@ -268,18 +416,16 @@ final class AppModel: Loggable {
     /// The profile file holds the password in plain text, so it is deleted once macOS has
     /// taken its copy.
     func installProfileOnThisMac(username: String, password: String) async -> ProfileInstallResult {
-        let supervisor = supervisor
-        guard await Task.detached(priority: .userInitiated, operation: { supervisor.checkPassword(password, for: username) }).value else {
-            return .wrongPassword
-        }
+        guard let matches = await run("Couldn't Check the Password", { [server] in try await server.checkPassword(password, for: username) }) else { return .stopped }
+        guard matches else { return .wrongPassword }
         // macOS checks the account against the server while installing the profile, so
         // the certificate must be trusted first or the install fails.
-        let trusted = await Task.detached(priority: .userInitiated) { supervisor.checkTrustNow() }.value
+        let trusted = (try? await server.checkTrustNow()) ?? nil
         if trusted != true {
             guard await trustAuthorityOnThisMac() else { return .stopped }
         }
-        guard let data = await run("Couldn't Create the Setup Profile", {
-            guard let data = supervisor.profileData(for: username, password: password, forThisMac: true) else { throw ProfileError.notReady }
+        guard let data = await run("Couldn't Create the Setup Profile", { [server] in
+            guard let data = try await server.profileData(for: username, password: password, forThisMac: true) else { throw ProfileError.notReady }
             return data
         }) else { return .stopped }
         do {
@@ -327,12 +473,12 @@ final class AppModel: Loggable {
     /// profile's certificate without SSL trust. macOS asks for the login password to
     /// confirm. Returns whether the change was made.
     func trustAuthorityOnThisMac() async -> Bool {
-        guard let der = supervisor.authorityCertificate else {
+        guard let der = await authorityCertificate() else {
             present(.notice("The Server Is Still Starting", "Try again in a moment."))
             return false
         }
         let status = await Task.detached(priority: .userInitiated) { Self.setTrust(for: der) }.value
-        supervisor.recheckTrust()
+        try? await server.recheckTrust()
         if status == errSecSuccess {
             log("Authority trusted on this Mac")
             return true
@@ -342,7 +488,7 @@ final class AppModel: Loggable {
             present(.confirm(
                 "Couldn't Trust CalShare's Certificate",
                 "macOS refused the change (error \(status)). To trust it by hand: Save the certificate, double-click it to add it to Keychain Access, double-click the certificate that begins with “CalShare Local Authority” there, open Trust, and set “When using this certificate” to Always Trust.",
-                action: "Save Certificate…") { [weak self] in self?.saveAuthorityCertificate() })
+                action: "Save Certificate…") { [weak self] in Task { await self?.saveAuthorityCertificate() } })
         }
         return false
     }
@@ -383,8 +529,10 @@ final class AppModel: Loggable {
         }
     }
 
-    func saveAuthorityCertificate() {
-        guard let der = supervisor.authorityCertificate else { return }
+    private func authorityCertificate() async -> Data? { (try? await server.authorityCertificate()) ?? nil }
+
+    func saveAuthorityCertificate() async {
+        guard let der = await authorityCertificate() else { return }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "CalShare Authority.cer"
         panel.allowedContentTypes = [.x509Certificate]
@@ -409,19 +557,22 @@ final class AppModel: Loggable {
     /// Debug builds only. Stops the server, deletes everything CalShare created — the database, backups,
     /// certificates, settings, preferences, logs, the login item and setup profiles in
     /// Downloads — and quits, so the next launch is a first launch.
-    func resetForTesting() {
+    func resetForTesting() async {
         log("Reset for Testing: erasing everything", level: .warning)
         timer?.invalidate()
         do {
-            try supervisor.eraseAllData()
+            try await server.eraseAllData()
         } catch {
-            present(.notice("Couldn't Erase CalShare's Data", "\(error.localizedDescription) Nothing else was changed."))
+            present(.notice("Couldn't Erase CalShare's Data", "\(error) Nothing else was changed."))
             return
         }
-        if SMAppService.mainApp.status == .enabled { try? SMAppService.mainApp.unregister() }
+        await helper.leave()
+        if SMAppService.mainApp.status == .enabled { try? await SMAppService.mainApp.unregister() }
 
         removeLeftoverProfiles()
         let files = FileManager.default
+        // What an older version left, kept after it was handed over.
+        DataHandover.removeSetAside(in: CalSharePaths.standard.base)
 
         // Logging off before its folder goes, so nothing writes a new log on the way out.
         UserDefaults.standard.set(false, forKey: Preferences.Key.loggingEnabled)

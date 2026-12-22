@@ -9,11 +9,14 @@ import CalShareCore
 import Foundation
 
 enum SharedText {
-    // Settings and the setup assistant's last step.
+    // Settings, some also in the setup assistant's last step.
     static let openAtLogin = "Launch at login"
     static let keepAwake = "Prevent this Mac from sleeping"
     static let awakeNote = "Devices can only sync with the server while this Mac is awake. Closing a MacBook's lid or choosing Sleep can still put it to sleep."
-    static let loginNote = "Devices can only sync with the server while CalShare is running."
+    static let loginNote = "Your devices sync whether or not CalShare is open."
+
+    static let runHelper = "Run CalShare Helper"
+    static let helperNote = "This is the server your devices sync with. It starts when you log in and runs whether or not CalShare is open."
 
     // Menus, the menu bar item and pages.
     static let setUpDevice = "Set Up a Device…"

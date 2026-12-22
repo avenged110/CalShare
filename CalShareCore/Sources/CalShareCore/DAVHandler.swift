@@ -15,8 +15,8 @@
 import CryptoKit
 import Foundation
 
-public struct RequestLogEntry: Sendable, Identifiable, Equatable {
-    public let id = UUID()
+public struct RequestLogEntry: Sendable, Codable, Identifiable, Equatable {
+    public private(set) var id = UUID()
     public var date: Date
     public var method: String
     public var path: String

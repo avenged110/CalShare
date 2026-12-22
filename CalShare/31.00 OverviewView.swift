@@ -21,6 +21,7 @@ private struct OverviewContent: View {
         let snapshot = model.snapshot
         Group {
             StatusHero(snapshot: snapshot, loaded: model.hasLoaded)
+            if let problem = model.helperProblem { HelperCard(problem: problem) }
 
             HStack(spacing: 12) {
                 StatTile(value: snapshot.statistics.events, label: "Events", symbol: "calendar")
@@ -55,7 +56,7 @@ struct StatusHero: View {
     let loaded: Bool
 
     var body: some View {
-        let state = loaded ? snapshot.overallState : .working
+        let state = model.overallState
         let revealed = model.statusRevealed
         Card {
             HStack(alignment: .center, spacing: 16) {
@@ -68,7 +69,7 @@ struct StatusHero: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if snapshot.accounts.isEmpty, loaded {
+                if snapshot.accounts.isEmpty, loaded, model.helper.isRunning {
                     Button("Set Up CalShare…") { model.showSetupAssistant = true }
                         .controlSize(.large)
                         .buttonStyle(.borderedProminent)
@@ -81,14 +82,39 @@ struct StatusHero: View {
     }
 
     private func heroDetail(state: HealthState) -> String {
-        if !loaded { return "Getting the server ready." }
-        if snapshot.accounts.isEmpty { return "Create an account to start syncing calendars and contacts." }
+        if !loaded { return model.helperProblem == nil ? "Getting the server ready." : "CalShare Helper needs your attention." }
+        if model.helperProblem == nil, snapshot.accounts.isEmpty { return "Create an account to start syncing calendars and contacts." }
         if let port = snapshot.httpsPort {
             let problems = snapshot.health.filter { $0.state >= HealthState.warning }.map(\.title)
             if !problems.isEmpty { return "Check: \(problems.joined(separator: ", "))." }
             return "Serving at \(snapshot.deviceHostname), port \(port). Your devices sync automatically."
         }
-        return "The server isn't accepting connections yet."
+        return model.helperProblem == nil ? "The server isn't accepting connections yet." : "The server isn't running."
+    }
+}
+
+/// Shown only while CalShare Helper needs attention, since everything else depends on it.
+struct HelperCard: View {
+    @Environment(AppModel.self) private var model
+    let problem: HelperProblem
+
+    var body: some View {
+        Card {
+            HStack(alignment: .center, spacing: 12) {
+                SymbolBadge(problem.state)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("CalShare Helper: \(problem.summary)").font(.headline)
+                    Text(problem.detail)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 12)
+                if let action = problem.action, let title = problem.actionTitle {
+                    Button(title) { model.resolveHelperProblem(action) }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+        }
     }
 }
 

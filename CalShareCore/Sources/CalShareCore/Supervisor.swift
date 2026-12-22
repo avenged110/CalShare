@@ -38,7 +38,7 @@ import Foundation
 import Network
 import Security
 
-public enum HealthState: String, Sendable, Comparable {
+public enum HealthState: String, Sendable, Codable, Comparable {
     /// `notice`: working, with something worth knowing; never a problem.
     case ok, working, off, notice, warning, error
 
@@ -46,7 +46,7 @@ public enum HealthState: String, Sendable, Comparable {
     public static func < (lhs: HealthState, rhs: HealthState) -> Bool { lhs.rank < rhs.rank }
 }
 
-public enum FixAction: String, Sendable {
+public enum FixAction: String, Sendable, Codable {
     case restartServer, useNextFreePort, reissueCertificate, backupNow, restartBonjour, repairDatabase, clearLockouts, checkNetworkAccess
     /// Points devices at the .local name, after the IP address they used went away.
     case useLocalName
@@ -60,7 +60,7 @@ public enum FixAction: String, Sendable {
     case trustOnThisMac
 }
 
-public struct ComponentHealth: Sendable, Identifiable, Equatable {
+public struct ComponentHealth: Sendable, Codable, Identifiable, Equatable {
     public var id: String
     public var title: String
     public var symbol: String
@@ -92,15 +92,17 @@ public struct ComponentHealth: Sendable, Identifiable, Equatable {
     ].map { ComponentHealth(id: $0.0, title: $0.1, symbol: $0.2, state: .working, summary: "Starting…") }
 }
 
-public struct ActivityEvent: Sendable, Identifiable, Equatable {
-    public enum Level: String, Sendable { case info, success, warning, error }
-    public let id = UUID()
+public struct ActivityEvent: Sendable, Codable, Identifiable, Equatable {
+    public enum Level: String, Sendable, Codable { case info, success, warning, error }
+    public private(set) var id = UUID()
     public var date: Date
     public var level: Level
     public var message: String
+
+    init(date: Date, level: Level, message: String) { self.date = date; self.level = level; self.message = message }
 }
 
-public struct CollectionSummary: Sendable, Equatable, Identifiable {
+public struct CollectionSummary: Sendable, Codable, Equatable, Identifiable {
     public var id: Int64
     public var kind: CollectionKind
     public var displayName: String
@@ -115,7 +117,7 @@ public struct CollectionSummary: Sendable, Equatable, Identifiable {
     public var isRemindersList: Bool { kind == .calendar && components == ["VTODO"] }
 }
 
-public struct AccountSummary: Sendable, Equatable, Identifiable {
+public struct AccountSummary: Sendable, Codable, Equatable, Identifiable {
     public var id: String { username }
     public var username: String
     public var displayName: String
@@ -128,7 +130,7 @@ public struct AccountSummary: Sendable, Equatable, Identifiable {
     public var name: String { displayName.isEmpty ? username : displayName }
 }
 
-public struct SupervisorSnapshot: Sendable, Equatable {
+public struct SupervisorSnapshot: Sendable, Codable, Equatable {
     public var configuration = ServerConfiguration()
     public var health: [ComponentHealth] = []
     public var network = NetworkSnapshot(localHostName: "", computerName: "", addresses: [])
@@ -197,6 +199,15 @@ public struct CalSharePaths: Sendable {
     public static var standard: CalSharePaths {
         CalSharePaths(base: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!)
     }
+
+    /// Whether this process has a container. Without one, `standard` is the folder every
+    /// application shares, where nothing here may be created, moved, or deleted; a mistake in
+    /// signing is enough for that, so both applications check before touching anything.
+    public static var isSandboxed: Bool { ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil }
+
+    /// The helper's: a folder of its own, so data handed over by an older version becomes the
+    /// helper's in one step (see DataHandover.swift).
+    public static var helper: CalSharePaths { CalSharePaths(base: standard.base.appendingPathComponent("Data", isDirectory: true)) }
 
     /// Everything CalShare keeps in `base`. The folder also holds macOS's own links
     /// (AddressBook, iCloud…), so erasing removes these and nothing else.
@@ -458,7 +469,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             let unfinished = ((try? FileManager.default.attributesOfItem(atPath: paths.database.path + "-wal"))?[.size] as? Int ?? 0) > 0
             openStore()
             if unfinished {
-                record(.info, "CalShare didn't quit normally last time (it crashed, was force quit, or the Mac lost power). \(databaseHealth.0 == .ok ? "Its data is intact." : "")")
+                record(.info, "CalShare Helper didn't quit normally last time (it crashed, was force quit, or the Mac lost power). \(databaseHealth.0 == .ok ? "Its data is intact." : "")")
             }
             if unfinished || !isLatestBackupCurrent { dirty.withLock { $0 = true } }
             updateDiskSpace()
@@ -476,7 +487,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             scheduleMaintenance()
             scheduleNetworkAccessCheck()
             if options.watchNetwork { scheduleNetworkAccessTimer() }
-            record(.info, "CalShare started.")
+            record(.info, "CalShare Helper started.")
         }
     }
 
@@ -1473,7 +1484,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         if let lan, address == network.primaryLANAddress {
             if lan != networkAccessible {
                 if !lan {
-                    record(.warning, "Other devices can't connect: Something on this Mac is blocking incoming connections to CalShare.")
+                    record(.warning, "Other devices can't connect: Something on this Mac is blocking incoming connections to CalShare Helper.")
                 } else if networkAccessible == false {
                     record(.success, "Other devices can connect again.")
                 }
@@ -1841,6 +1852,12 @@ public final class Supervisor: @unchecked Sendable, Loggable {
 
     public var currentConfiguration: ServerConfiguration { sync { configuration } }
 
+    /// What the helper's notifications go by: a snapshot without the parts that read the
+    /// whole database, since it's asked for every few seconds whether or not the app is open.
+    public func healthReport() -> (configuration: ServerConfiguration, health: [ComponentHealth]) {
+        sync { (configuration, health()) }
+    }
+
     // Accounts
 
     @discardableResult
@@ -2024,9 +2041,12 @@ public final class Supervisor: @unchecked Sendable, Loggable {
 
     public func export(to folder: URL) throws -> Int {
         guard let store = sync({ store }) else { throw AccountError.notReady }
-        let count = try Exporter.export(store: store, to: folder)
-        record(.success, "Exported \(count) file\(count == 1 ? "" : "s"), one for each calendar, reminders list, and address book, to \(folder.lastPathComponent).")
-        return count
+        return try Exporter.export(store: store, to: folder)
+    }
+
+    /// Notes an export once the app has put the files where the user asked.
+    public func noteExport(of count: Int, to folder: String) {
+        record(.success, "Exported \(count) file\(count == 1 ? "" : "s"), one for each calendar, reminders list, and address book, to \(folder).")
     }
 
     // MARK: Snapshot
@@ -2135,7 +2155,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             case false?:
                 items.append(.init(id: "access", title: "Network Access", symbol: "network.badge.shield.half.filled", state: .error,
                                    summary: "Incoming connections are blocked",
-                                   detail: "Connections to \(lan) are refused before they reach CalShare, usually by a firewall such as Little Snitch. Allow incoming connections for CalShare; the Devices page has the steps.",
+                                   detail: "Connections to \(lan) are refused before they reach CalShare, usually by a firewall such as Little Snitch. Allow incoming connections for CalShare Helper; the Devices page has the steps.",
                                    fix: .checkNetworkAccess, fixTitle: "Check Now"))
             case nil:
                 items.append(.init(id: "access", title: "Network Access", symbol: "network.badge.shield.half.filled", state: .working,

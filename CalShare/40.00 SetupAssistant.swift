@@ -37,7 +37,6 @@ struct SetupAssistant: View {
     @State private var generatedPassword = RandomToken.password()
     @State private var createdPassword: String?
     @State private var working = false
-    @State private var openAtLogin = true
     @State private var keepAwake = false
 
     var body: some View {
@@ -68,7 +67,6 @@ struct SetupAssistant: View {
                 username = existing
             }
             keepAwake = model.snapshot.configuration.keepAwake
-            openAtLogin = model.snapshot.configuration.setupCompleted ? model.loginItemEnabled : true
         }
     }
 
@@ -191,11 +189,10 @@ struct SetupAssistant: View {
         SetupPage(symbol: "checkmark.seal.fill", title: "You're All Set",
                   description: "Events, reminders, and contacts added to the CalShare account will sync across every device you added.") {
             GroupedTable {
-                NotedToggle(SharedText.openAtLogin, note: SharedText.loginNote, isOn: $openAtLogin)
                 NotedToggle(SharedText.keepAwake, note: SharedText.awakeNote, isOn: $keepAwake)
             }
             SetupNote("To make CalShare the default for new items, navigate to Settings › Apps › Calendar › Default Calendar, and Settings › Apps › Contacts › Default Account on iOS and Calendar › Settings › General on macOS.")
-            SetupNote("You can close this window and CalShare will keep running in the background. Add more accounts and devices at any time from the dashboard.")
+            SetupNote("You can quit CalShare and your devices will keep syncing: CalShare Helper runs in the background and starts when you log in. Open CalShare at any time to add more accounts and devices.")
         }
     }
 
@@ -276,10 +273,8 @@ struct SetupAssistant: View {
         case .account where !hasAccount:
             createAccount()
         case .done:
-            if openAtLogin != model.loginItemEnabled { model.setLoginItem(openAtLogin) }
             let keepAwake = keepAwake
             model.updateConfiguration { $0.setupCompleted = true; $0.keepAwake = keepAwake }
-            model.setupFinished()
             dismiss()
         default:
             advance()
@@ -293,8 +288,12 @@ struct SetupAssistant: View {
             "Quit Setup?",
             "This will quit CalShare. The setup assistant will open again on the next launch and you will need to complete the setup process before you can use the application.",
             action: "Quit"
-        ) {
-            NSApp.terminatePastSheets()
+        ) { [model] in
+            // Nothing syncs yet, so nothing is left running.
+            Task {
+                await model.helper.leave()
+                NSApp.terminatePastSheets()
+            }
         })
     }
 
@@ -307,8 +306,8 @@ struct SetupAssistant: View {
         let (username, displayName) = (username, displayName)
         let password = AccountFields.effectivePassword(password, generated: generatedPassword)
         Task {
-            let created = await model.run("Couldn't Create the Account") { [supervisor = model.supervisor] in
-                try supervisor.createAccount(username: username, displayName: displayName, password: password)
+            let created = await model.run("Couldn't Create the Account") { [server = model.server] in
+                try await server.createAccount(username: username, displayName: displayName, password: password)
             }
             if created != nil {
                 createdPassword = password

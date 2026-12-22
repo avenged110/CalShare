@@ -23,11 +23,9 @@ struct BackupsView: View {
             HStack {
                 Button(SharedText.backUpNow) { model.perform(.backupNow) }
                     .buttonStyle(.borderedProminent)
-                if let directory = model.snapshot.dataDirectory {
-                    Button("Reveal in Finder") {
-                        // Opens the folder itself, inside CalShare's container.
-                        NSWorkspace.shared.open(directory.appendingPathComponent("Backups", isDirectory: true))
-                    }
+                Button("Reveal in Finder") {
+                    // The folder is in the helper's container, so the helper opens it.
+                    Task { _ = await model.run("Couldn't Open the Backups Folder") { [server = model.server] in try await server.revealBackups() } }
                 }
                 Spacer()
                 Button("Verify Data…") { verifying = true }
@@ -93,7 +91,7 @@ struct BackupsView: View {
             "Restore This Backup?",
             "The server goes back to how it was at that moment. Your current data is backed up first, so this can be undone. Devices sync to match.",
             action: "Restore") { [model] in
-                Task { _ = await model.run("Couldn't Restore the Backup") { [supervisor = model.supervisor] in try supervisor.restore(backup) } }
+                Task { _ = await model.run("Couldn't Restore the Backup") { [server = model.server] in try await server.restore(backup) } }
             })
     }
 
@@ -103,7 +101,7 @@ struct BackupsView: View {
             "Delete the Backup from \(when)?",
             "This backup is removed from the Backups folder. Other backups are not affected.",
             action: "Delete", role: .destructive) { [model] in
-                model.supervisor.deleteBackup(backup)
+                Task { _ = await model.run("Couldn't Delete the Backup") { [server = model.server] in try await server.deleteBackup(backup) } }
             })
     }
 
@@ -140,10 +138,10 @@ struct BackupsView: View {
         let stamp = Date().formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
         let destination = folder.appendingPathComponent("CalShare Export \(stamp)", isDirectory: true)
         Task {
-            let count = await model.run("Export Failed") { [supervisor = model.supervisor] in
+            let count = await model.run("Export Failed") { [server = model.server] in
                 let access = folder.startAccessingSecurityScopedResource()
                 defer { if access { folder.stopAccessingSecurityScopedResource() } }
-                return try supervisor.export(to: destination)
+                return try await server.export(to: destination)
             }
             exporting = false
             if count != nil { NSWorkspace.shared.activateFileViewerSelecting([destination]) }

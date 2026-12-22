@@ -43,12 +43,12 @@ public struct DAVCollection: Sendable, Equatable, Identifiable {
 }
 
 /// What an account may do with a collection shared with it.
-public enum ShareAccess: String, Sendable, CaseIterable {
+public enum ShareAccess: String, Sendable, Codable, CaseIterable {
     case view, edit
 }
 
 /// An account's side of a share.
-public struct ShareMembership: Sendable, Equatable {
+public struct ShareMembership: Sendable, Codable, Equatable {
     public var id: Int64
     public var access: ShareAccess
     public var ownerUsername: String
@@ -58,7 +58,7 @@ public struct ShareMembership: Sendable, Equatable {
 }
 
 /// The owner's side of a share: who has access, and how much.
-public struct CollectionShare: Sendable, Equatable, Identifiable {
+public struct CollectionShare: Sendable, Codable, Equatable, Identifiable {
     public var id: String { username }
     public var username: String
     public var access: ShareAccess
@@ -84,7 +84,7 @@ public struct ChangeSet: Sendable {
     public var newToken: Int64
 }
 
-public struct StoreStatistics: Sendable, Equatable {
+public struct StoreStatistics: Sendable, Codable, Equatable {
     public var users = 0
     public var calendars = 0
     public var addressBooks = 0

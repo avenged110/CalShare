@@ -6,6 +6,7 @@
 // error for half a minute posts one notification; it posts again only after it has been
 // healthy in between. Brief blips (a listener restarting itself, a network change being
 // rechecked) never reach Notification Center. Nothing is posted before setup is finished.
+// CalShare Helper posts them, so they arrive whether or not CalShare is open.
 
 import AppKit
 import CalShareCore
@@ -13,7 +14,7 @@ import UserNotifications
 
 @MainActor
 final class ProblemNotifier: NSObject, UNUserNotificationCenterDelegate, Loggable {
-    static let logTag = "[Notify]"
+    nonisolated static let logTag = "[Notify]"
 
     /// How long a problem must last before it is worth interrupting someone.
     static let grace: TimeInterval = 30
@@ -22,6 +23,7 @@ final class ProblemNotifier: NSObject, UNUserNotificationCenterDelegate, Loggabl
     private var problems: [String: (since: Date, notified: Bool)] = [:]
     private var authorizationRequested = false
     var onOpen: (() -> Void)?
+    var dashboardIsInFront: (() -> Bool)?
 
     override init() {
         super.init()
@@ -38,16 +40,18 @@ final class ProblemNotifier: NSObject, UNUserNotificationCenterDelegate, Loggabl
         }
     }
 
-    /// Called with every snapshot.
-    func update(_ snapshot: SupervisorSnapshot) {
-        Self.setupCompleted.withLock { $0 = snapshot.configuration.setupCompleted }
-        guard snapshot.configuration.setupCompleted, Preferences.notifyAboutProblems else {
+    /// Called every few seconds with the latest health.
+    func update(_ configuration: ServerConfiguration, _ health: [ComponentHealth]) {
+        // Asked for as soon as setup is finished, the moment notifications become useful.
+        if configuration.setupCompleted, configuration.notifyAboutProblems { requestAuthorization() }
+        Self.isWanted.withLock { $0 = configuration.setupCompleted && configuration.notifyAboutProblems }
+        guard configuration.setupCompleted, configuration.notifyAboutProblems else {
             problems = [:]
             return
         }
         let now = Date()
         // The stall is posted straight from the watchdog (`postStall`), not from here.
-        let failing = Dictionary(uniqueKeysWithValues: snapshot.health.filter { $0.state >= HealthState.warning && $0.id != Self.stallID }.map { ($0.id, $0) })
+        let failing = Dictionary(uniqueKeysWithValues: health.filter { $0.state >= HealthState.warning }.map { ($0.id, $0) })
         problems = problems.filter { failing[$0.key] != nil }
         for (id, item) in failing {
             var problem = problems[id] ?? (now, false)
@@ -59,24 +63,36 @@ final class ProblemNotifier: NSObject, UNUserNotificationCenterDelegate, Loggabl
         }
     }
 
-    nonisolated static let stallID = "supervisor"
-    /// Whether setup is finished, as of the last snapshot; readable without the Supervisor.
-    nonisolated static let setupCompleted = Locked(false)
+    nonisolated private static let stallID = "problem.supervisor"
+    /// Whether notifications are wanted, as of the last update; readable without the Supervisor.
+    nonisolated private static let isWanted = Locked(false)
 
-    /// Posted by the Supervisor's watchdog on its own queue, so it gets out even while the
-    /// main thread is waiting on the stuck Supervisor. Before setup, nothing is posted, as
-    /// with every other problem.
-    nonisolated static func postStall(since: Date) {
-        guard Preferences.notifyAboutProblems, setupCompleted.current else { return }
+    /// Posted when the server isn't responding and restarting the helper didn't help. From the
+    /// watchdog's side, so it gets out even while the main thread is stuck too. Before setup,
+    /// nothing is posted, as with every other problem.
+    nonisolated static func postStall() {
+        guard isWanted.current else { return }
         let content = UNMutableNotificationContent()
-        content.title = "CalShare Isn't Responding"
-        content.body = "Its status may be out of date, and new problems may not be reported. Quitting and reopening CalShare usually fixes it."
+        content.title = "CalShare Helper Isn't Responding"
+        content.body = "Devices may not be able to sync, and restarting it didn't help. Restarting this Mac may fix it."
         content.sound = .default
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "problem.\(stallID)", content: content, trigger: nil))
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: stallID, content: content, trigger: nil))
+    }
+
+    /// Posted before the server starts, so whether notifications are wanted isn't known yet
+    /// except from the saved settings.
+    func postRepeatedCrashes() {
+        let saved = (try? Data(contentsOf: CalSharePaths.helper.configuration)).flatMap { try? JSONDecoder().decode(ServerConfiguration.self, from: $0) }
+        guard let saved, saved.setupCompleted, saved.notifyAboutProblems else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "CalShare Helper Keeps Quitting"
+        content.body = "Devices can't sync while it isn't running. It will keep trying to start again."
+        content.sound = .default
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "problem.crashes", content: content, trigger: nil))
     }
 
     nonisolated static func withdrawStall() {
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["problem.\(stallID)"])
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [stallID])
     }
 
     private func post(_ item: ComponentHealth) {
@@ -154,7 +170,7 @@ final class ProblemNotifier: NSObject, UNUserNotificationCenterDelegate, Loggabl
     /// While the dashboard is in front, it already shows the problem.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async
         -> UNNotificationPresentationOptions {
-        await MainActor.run { NSApp.isActive && AppModel.dashboardWindow?.isKeyWindow == true } ? [] : [.banner, .list, .sound]
+        await MainActor.run { dashboardIsInFront?() ?? false } ? [] : [.banner, .list, .sound]
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {

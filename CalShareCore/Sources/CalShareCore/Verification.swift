@@ -10,8 +10,8 @@
 
 import Foundation
 
-public struct VerificationReport: Sendable, Equatable {
-    public struct CollectionResult: Sendable, Equatable, Identifiable {
+public struct VerificationReport: Sendable, Codable, Equatable {
+    public struct CollectionResult: Sendable, Codable, Equatable, Identifiable {
         public var id: Int64
         public var account: String
         public var name: String

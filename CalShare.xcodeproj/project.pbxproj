@@ -8,16 +8,61 @@
 
 /* Begin PBXBuildFile section */
 		CA5E00012F00000000000001 /* CalShareCore in Frameworks */ = {isa = PBXBuildFile; productRef = CA5E00022F00000000000001 /* CalShareCore */; };
+		CA5E100A2F00000000000001 /* CalShareCore in Frameworks */ = {isa = PBXBuildFile; productRef = CA5E10092F00000000000001 /* CalShareCore */; };
+		CA5E100C2F00000000000001 /* CalShare Helper.app in Embed Helper */ = {isa = PBXBuildFile; fileRef = CA5E10002F00000000000001 /* CalShare Helper.app */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		CA5E100E2F00000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = CEF6AF083078EBD100262A8E /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = CA5E10052F00000000000001;
+			remoteInfo = "CalShare Helper";
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		CA5E100B2F00000000000001 /* Embed Helper */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Library/LoginItems;
+			dstSubfolderSpec = 1;
+			files = (
+				CA5E100C2F00000000000001 /* CalShare Helper.app in Embed Helper */,
+			);
+			name = "Embed Helper";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		CEF6AF103078EBD100262A8E /* CalShare.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CalShare.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		CA5E10002F00000000000001 /* CalShare Helper.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "CalShare Helper.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		CA5E100F2F00000000000001 /* Exceptions for "CalShare" folder in "CalShare Helper" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Assets.xcassets,
+			);
+			target = CA5E10052F00000000000001 /* CalShare Helper */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		CEF6AF123078EBD100262A8E /* CalShare */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				CA5E100F2F00000000000001 /* Exceptions for "CalShare" folder in "CalShare Helper" target */,
+			);
 			path = CalShare;
+			sourceTree = "<group>";
+		};
+		CA5E10012F00000000000001 /* CalShareHelper */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = CalShareHelper;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -31,6 +76,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CA5E10032F00000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CA5E100A2F00000000000001 /* CalShareCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -38,6 +91,7 @@
 			isa = PBXGroup;
 			children = (
 				CEF6AF123078EBD100262A8E /* CalShare */,
+				CA5E10012F00000000000001 /* CalShareHelper */,
 				CEF6AF113078EBD100262A8E /* Products */,
 			);
 			sourceTree = "<group>";
@@ -46,6 +100,7 @@
 			isa = PBXGroup;
 			children = (
 				CEF6AF103078EBD100262A8E /* CalShare.app */,
+				CA5E10002F00000000000001 /* CalShare Helper.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -60,10 +115,13 @@
 				CEF6AF0C3078EBD100262A8E /* Sources */,
 				CEF6AF0D3078EBD100262A8E /* Frameworks */,
 				CEF6AF0E3078EBD100262A8E /* Resources */,
+				CA5E100B2F00000000000001 /* Embed Helper */,
+				CA5E10102F00000000000001 /* Generate Helper Launchd File */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				CA5E100D2F00000000000001 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				CEF6AF123078EBD100262A8E /* CalShare */,
@@ -74,6 +132,29 @@
 			);
 			productName = CalShare;
 			productReference = CEF6AF103078EBD100262A8E /* CalShare.app */;
+			productType = "com.apple.product-type.application";
+		};
+		CA5E10052F00000000000001 /* CalShare Helper */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CA5E10062F00000000000001 /* Build configuration list for PBXNativeTarget "CalShare Helper" */;
+			buildPhases = (
+				CA5E10022F00000000000001 /* Sources */,
+				CA5E10032F00000000000001 /* Frameworks */,
+				CA5E10042F00000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				CA5E10012F00000000000001 /* CalShareHelper */,
+			);
+			name = "CalShare Helper";
+			packageProductDependencies = (
+				CA5E10092F00000000000001 /* CalShareCore */,
+			);
+			productName = "CalShare Helper";
+			productReference = CA5E10002F00000000000001 /* CalShare Helper.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -109,6 +190,7 @@
 			projectRoot = "";
 			targets = (
 				CEF6AF0F3078EBD100262A8E /* CalShare */,
+				CA5E10052F00000000000001 /* CalShare Helper */,
 			);
 		};
 /* End PBXProject section */
@@ -121,7 +203,32 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CA5E10042F00000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		CA5E10102F00000000000001 /* Generate Helper Launchd File */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Generate Helper Launchd File";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Library/LaunchAgents/$(PRODUCT_BUNDLE_IDENTIFIER).Helper.plist",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\n# The launchd file for CalShare Helper, made from the bundle identifier so that its label,\n# service, and file name can't drift from it (see HelperIdentity).\n#\n# KeepAlive: started again whenever it ends without success, which it never does by itself.\n# ThrottleInterval: a second after a crash instead of the usual ten; the helper itself waits\n# longer after several in a row. ExitTimeOut: time for a final backup at logout.\nID=\"${PRODUCT_BUNDLE_IDENTIFIER}.Helper\"\nPLIST=\"${SCRIPT_OUTPUT_FILE_0}\"\nrm -f \"${PLIST}\"\nmkdir -p \"$(dirname \"${PLIST}\")\"\n/usr/libexec/PlistBuddy \\\n    -c \"Add :Label string ${ID}\" \\\n    -c \"Add :BundleProgram string Contents/Library/LoginItems/CalShare Helper.app/Contents/MacOS/CalShare Helper\" \\\n    -c \"Add :AssociatedBundleIdentifiers array\" \\\n    -c \"Add :AssociatedBundleIdentifiers:0 string ${PRODUCT_BUNDLE_IDENTIFIER}\" \\\n    -c \"Add :MachServices dict\" \\\n    -c \"Add :MachServices:${ID}.xpc bool true\" \\\n    -c \"Add :RunAtLoad bool true\" \\\n    -c \"Add :KeepAlive dict\" \\\n    -c \"Add :KeepAlive:SuccessfulExit bool false\" \\\n    -c \"Add :ThrottleInterval integer 1\" \\\n    -c \"Add :ExitTimeOut integer 30\" \\\n    -c \"Add :ProcessType string Standard\" \\\n    -c \"Add :LimitLoadToSessionType string Aqua\" \\\n    \"${PLIST}\" >/dev/null\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		CEF6AF0C3078EBD100262A8E /* Sources */ = {
@@ -131,13 +238,29 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CA5E10022F00000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		CA5E100D2F00000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = CA5E10052F00000000000001 /* CalShare Helper */;
+			targetProxy = CA5E100E2F00000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		CEF6AF193078EBD200262A8E /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				CALSHARE_IDENTIFIER = app.CalShare;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
@@ -201,6 +324,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				CALSHARE_IDENTIFIER = app.CalShare;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
@@ -260,14 +384,16 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				AUTOMATION_APPLE_EVENTS = NO;
-				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_ENTITLEMENTS = CalShare.entitlements;
+				CODE_SIGN_IDENTITY = "avenged110 Code Signing";
+				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 8;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_FILE_ACCESS_DOWNLOADS_FOLDER = readwrite;
 				ENABLE_HARDENED_RUNTIME = YES;
-				ENABLE_INCOMING_NETWORK_CONNECTIONS = YES;
-				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
+				ENABLE_INCOMING_NETWORK_CONNECTIONS = NO;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = NO;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = NO;
 				ENABLE_RESOURCE_ACCESS_BLUETOOTH = NO;
@@ -282,16 +408,14 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = CalShare;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				INFOPLIST_KEY_NSBonjourServices = "_caldavs._tcp _carddavs._tcp";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 avenged110. Licensed under GPL-3.0-only.";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "CalShare serves your calendars and contacts to your devices on the local network and announces itself with Bonjour.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 15.6;
 				MARKETING_VERSION = 1.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = app.CalShare;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(CALSHARE_IDENTIFIER)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
 				RUNTIME_EXCEPTION_ALLOW_DYLD_ENVIRONMENT_VARIABLES = NO;
@@ -320,14 +444,17 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				AUTOMATION_APPLE_EVENTS = NO;
-				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_ENTITLEMENTS = CalShare.entitlements;
+				CODE_SIGN_IDENTITY = "avenged110 Code Signing";
+				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
+				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 8;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_FILE_ACCESS_DOWNLOADS_FOLDER = readwrite;
 				ENABLE_HARDENED_RUNTIME = YES;
-				ENABLE_INCOMING_NETWORK_CONNECTIONS = YES;
-				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
+				ENABLE_INCOMING_NETWORK_CONNECTIONS = NO;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = NO;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = NO;
 				ENABLE_RESOURCE_ACCESS_BLUETOOTH = NO;
@@ -342,16 +469,14 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = CalShare;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				INFOPLIST_KEY_NSBonjourServices = "_caldavs._tcp _carddavs._tcp";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 avenged110. Licensed under GPL-3.0-only.";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "CalShare serves your calendars and contacts to your devices on the local network and announces itself with Bonjour.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 15.6;
 				MARKETING_VERSION = 1.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = app.CalShare;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(CALSHARE_IDENTIFIER)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
 				RUNTIME_EXCEPTION_ALLOW_DYLD_ENVIRONMENT_VARIABLES = NO;
@@ -372,7 +497,128 @@
 			};
 			name = Release;
 		};
-/* End XCBuildConfiguration section */
+		CA5E10072F00000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
+				AUTOMATION_APPLE_EVENTS = NO;
+				CODE_SIGN_ENTITLEMENTS = CalShareHelper.entitlements;
+				CODE_SIGN_IDENTITY = "avenged110 Code Signing";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 8;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_INCOMING_NETWORK_CONNECTIONS = YES;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
+				ENABLE_PREVIEWS = YES;
+				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = NO;
+				ENABLE_RESOURCE_ACCESS_BLUETOOTH = NO;
+				ENABLE_RESOURCE_ACCESS_CALENDARS = NO;
+				ENABLE_RESOURCE_ACCESS_CAMERA = NO;
+				ENABLE_RESOURCE_ACCESS_CONTACTS = NO;
+				ENABLE_RESOURCE_ACCESS_LOCATION = NO;
+				ENABLE_RESOURCE_ACCESS_PHOTO_LIBRARY = NO;
+				ENABLE_RESOURCE_ACCESS_PRINTING = NO;
+				ENABLE_RESOURCE_ACCESS_USB = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "CalShareHelper-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "CalShare Helper";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_LSUIElement = YES;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 avenged110. Licensed under GPL-3.0-only.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "CalShare serves your calendars and contacts to your devices on the local network and announces itself with Bonjour.";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 15.6;
+				MARKETING_VERSION = 1.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(CALSHARE_IDENTIFIER).Helper";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = YES;
+				RUNTIME_EXCEPTION_ALLOW_DYLD_ENVIRONMENT_VARIABLES = NO;
+				RUNTIME_EXCEPTION_ALLOW_JIT = NO;
+				RUNTIME_EXCEPTION_ALLOW_UNSIGNED_EXECUTABLE_MEMORY = NO;
+				RUNTIME_EXCEPTION_DEBUGGING_TOOL = NO;
+				RUNTIME_EXCEPTION_DISABLE_EXECUTABLE_PAGE_PROTECTION = NO;
+				RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION = NO;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_STRICT_MEMORY_SAFETY = YES;
+				SWIFT_UPCOMING_FEATURE_EXISTENTIAL_ANY = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};		CA5E10082F00000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
+				AUTOMATION_APPLE_EVENTS = NO;
+				CODE_SIGN_ENTITLEMENTS = CalShareHelper.entitlements;
+				CODE_SIGN_IDENTITY = "avenged110 Code Signing";
+				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 8;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_INCOMING_NETWORK_CONNECTIONS = YES;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
+				ENABLE_PREVIEWS = YES;
+				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = NO;
+				ENABLE_RESOURCE_ACCESS_BLUETOOTH = NO;
+				ENABLE_RESOURCE_ACCESS_CALENDARS = NO;
+				ENABLE_RESOURCE_ACCESS_CAMERA = NO;
+				ENABLE_RESOURCE_ACCESS_CONTACTS = NO;
+				ENABLE_RESOURCE_ACCESS_LOCATION = NO;
+				ENABLE_RESOURCE_ACCESS_PHOTO_LIBRARY = NO;
+				ENABLE_RESOURCE_ACCESS_PRINTING = NO;
+				ENABLE_RESOURCE_ACCESS_USB = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "CalShareHelper-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "CalShare Helper";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_LSUIElement = YES;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 avenged110. Licensed under GPL-3.0-only.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "CalShare serves your calendars and contacts to your devices on the local network and announces itself with Bonjour.";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 15.6;
+				MARKETING_VERSION = 1.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(CALSHARE_IDENTIFIER).Helper";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = YES;
+				RUNTIME_EXCEPTION_ALLOW_DYLD_ENVIRONMENT_VARIABLES = NO;
+				RUNTIME_EXCEPTION_ALLOW_JIT = NO;
+				RUNTIME_EXCEPTION_ALLOW_UNSIGNED_EXECUTABLE_MEMORY = NO;
+				RUNTIME_EXCEPTION_DEBUGGING_TOOL = NO;
+				RUNTIME_EXCEPTION_DISABLE_EXECUTABLE_PAGE_PROTECTION = NO;
+				RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION = NO;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_STRICT_MEMORY_SAFETY = YES;
+				SWIFT_UPCOMING_FEATURE_EXISTENTIAL_ANY = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};/* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
 		CEF6AF0B3078EBD100262A8E /* Build configuration list for PBXProject "CalShare" */ = {
@@ -393,6 +639,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		CA5E10062F00000000000001 /* Build configuration list for PBXNativeTarget "CalShare Helper" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CA5E10072F00000000000001 /* Debug */,
+				CA5E10082F00000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -404,6 +659,10 @@
 
 /* Begin XCSwiftPackageProductDependency section */
 		CA5E00022F00000000000001 /* CalShareCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = CalShareCore;
+		};
+		CA5E10092F00000000000001 /* CalShareCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = CalShareCore;
 		};

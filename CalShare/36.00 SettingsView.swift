@@ -18,7 +18,7 @@ private struct SettingsContent: View {
     @AppStorage(Preferences.Key.closeToMenuBar) private var closeToMenuBar = false
     @AppStorage(Preferences.Key.launchTo) private var launchTo = Preferences.LaunchTo.dashboard.rawValue
     @AppStorage(Preferences.Key.loggingEnabled) private var loggingEnabled = false
-    @AppStorage(Preferences.Key.notifyAboutProblems) private var notifyAboutProblems = true
+    @AppStorage(Preferences.Key.helperEnabled) private var helperEnabled = true
     @AppStorage(Preferences.Key.hidePasswords) private var hidePasswords = true
     @State private var httpsPort = ""
     @State private var httpPort = ""
@@ -34,6 +34,8 @@ private struct SettingsContent: View {
                     Text(configuration.serverName)
                         .foregroundStyle(.secondary)
                 }
+                TableToggle(SharedText.runHelper, note: SharedText.helperNote, isOn: Binding(
+                    get: { helperEnabled }, set: { $0 ? model.setHelperEnabled(true) : confirmHelperOff() }))
                 TableToggle(SharedText.openAtLogin, note: SharedText.loginNote, isOn: Binding(
                     get: { model.loginItemEnabled }, set: { model.setLoginItem($0) }))
                 TableRow("At launch, open to:") {
@@ -51,7 +53,9 @@ private struct SettingsContent: View {
                 TableToggle("Show CalShare in the MenuBar", isOn: Binding(
                     get: { showMenuBarItem || needsMenuBarItem }, set: { showMenuBarItem = $0 }))
                     .disabled(needsMenuBarItem)
-                TableToggle("Send a notification when something needs attention", isOn: $notifyAboutProblems)
+                TableToggle("Send a notification when something needs attention", isOn: Binding(
+                    get: { configuration.notifyAboutProblems },
+                    set: { value in model.updateConfiguration { $0.notifyAboutProblems = value } }))
             }
 
             TableSection("Network") {
@@ -123,12 +127,15 @@ private struct SettingsContent: View {
                             isOn: $loggingEnabled)
                     .onChange(of: loggingEnabled) { _, enabled in
                         if !enabled { Logger.shutdownLogging() }
+                        // The helper, which does nearly all of the work, has a log of its own.
+                        model.updateConfiguration { $0.debugLogging = enabled }
                     }
                 HStack {
                     Spacer()
-                    Button("Reveal Log in Finder") {
+                    Button("Reveal Logs in Finder") {
                         Logger.prepareLogDirectory()
                         NSWorkspace.shared.activateFileViewerSelecting([Logger.safeLogFileURL])
+                        Task { try? await model.server.revealLog() }
                     }
                     Button(SharedText.setupAssistant) { model.showSetupAssistant = true }
                 }
@@ -173,6 +180,12 @@ private struct SettingsContent: View {
         httpPort = String(model.snapshot.configuration.httpPort)
     }
 
+    private func confirmHelperOff() {
+        model.present(.confirm("Turn Off CalShare Helper?",
+                               "Devices can't sync until it's turned on again. Your calendars, contacts, and settings are kept.",
+                               action: "Turn Off") { [model] in model.setHelperEnabled(false) })
+    }
+
     private func confirmSecurePortChange() {
         guard let port = UInt16(httpsPort) else { return }
         model.present(.confirm("Change the Secure Port?", Self.newProfileNote, action: "Change Anyway",
@@ -203,9 +216,7 @@ private struct SettingsContent: View {
         let old = model.snapshot.configuration
         Task {
             do {
-                try await Task.detached(priority: .userInitiated) { [supervisor = model.supervisor] in
-                    try supervisor.changePorts(https: https, http: http)
-                }.value
+                try await model.server.changePorts(https: https, http: http)
                 httpsPort = String(https)
                 httpPort = String(http)
             } catch {
@@ -232,14 +243,14 @@ private struct SettingsContent: View {
         model.present(.confirm(
             "Reset CalShare for Testing?",
             """
-            The server stops, and CalShare deletes its database, backups, certificates, settings, \
+            CalShare Helper stops and is removed, and CalShare deletes its database, backups, certificates, settings, \
             preferences, logs, its login item, and any setup profiles it saved in Downloads, then quits. \
             This can't be undone.
 
             Profiles already installed on this Mac or other devices aren't touched; remove those in \
             System Settings › General › Device Management (on iPhone: Settings › General › VPN & Device Management).
             """,
-            action: "Erase and Quit", role: .destructive) { [model] in model.resetForTesting() })
+            action: "Erase and Quit", role: .destructive) { [model] in Task { await model.resetForTesting() } })
     }
     #endif
 }

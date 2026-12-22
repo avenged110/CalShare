@@ -32,6 +32,10 @@ public struct ServerConfiguration: Codable, Equatable, Sendable {
     public var thisMacEnrolled = false
     public var hourlyBackupsToKeep = 24
     public var dailyBackupsToKeep = 14
+    /// CalShare Helper posts the notifications and keeps its own log, so both settings are here
+    /// rather than among the app's preferences.
+    public var notifyAboutProblems = true
+    public var debugLogging = false
 
     public init() {}
 
@@ -53,6 +57,8 @@ public struct ServerConfiguration: Codable, Equatable, Sendable {
         thisMacEnrolled = value(Bool.self, .thisMacEnrolled) ?? false
         hourlyBackupsToKeep = value(Int.self, .hourlyBackupsToKeep) ?? defaults.hourlyBackupsToKeep
         dailyBackupsToKeep = value(Int.self, .dailyBackupsToKeep) ?? defaults.dailyBackupsToKeep
+        notifyAboutProblems = value(Bool.self, .notifyAboutProblems) ?? defaults.notifyAboutProblems
+        debugLogging = value(Bool.self, .debugLogging) ?? defaults.debugLogging
         // The file can be edited by hand, past the checks Settings makes.
         // (0 stands for any free port.)
         if (1..<1024).contains(httpsPort) || (1..<1024).contains(httpPort) || (httpsPort == httpPort && httpsPort != 0) { (httpsPort, httpPort) = (defaults.httpsPort, defaults.httpPort) }
@@ -71,6 +77,22 @@ public struct ServerConfiguration: Codable, Equatable, Sendable {
             !label.isEmpty && label.count <= 63 && !label.hasPrefix("-") && !label.hasSuffix("-")
                 && label.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) && $0.isASCII || $0 == "-" }
         }
+    }
+}
+
+extension ServerConfiguration {
+    /// These settings with what differs between `old` and `new` applied, and nothing else: the
+    /// app edits the copy it last saw, and the helper may have changed others since.
+    public func applying(changesFrom old: ServerConfiguration, to new: ServerConfiguration) throws -> ServerConfiguration {
+        func fields(_ configuration: ServerConfiguration) throws -> [String: Data] {
+            let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(configuration)) as? [String: Any] ?? [:]
+            return try object.mapValues { try JSONSerialization.data(withJSONObject: $0, options: [.fragmentsAllowed, .sortedKeys]) }
+        }
+        let (before, after) = (try fields(old), try fields(new))
+        var result = try fields(self)
+        for key in Set(before.keys).union(after.keys) where before[key] != after[key] { result[key] = after[key] }
+        let object = try result.mapValues { try JSONSerialization.jsonObject(with: $0, options: .fragmentsAllowed) }
+        return try JSONDecoder().decode(ServerConfiguration.self, from: JSONSerialization.data(withJSONObject: object))
     }
 }
 

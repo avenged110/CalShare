@@ -174,14 +174,14 @@ struct EnrollmentLink: ViewModifier {
     }
 
     private func refresh() async {
-        code = await Self.issue(for: username, qrCode: qrCode, supervisor: model.supervisor)
+        code = await Self.issue(for: username, qrCode: qrCode, server: model.server)
     }
 
-    static func issue(for username: String, qrCode: Bool, supervisor: Supervisor) async -> EnrollmentCode? {
+    static func issue(for username: String, qrCode: Bool, server: HelperConnection) async -> EnrollmentCode? {
         await Task.detached(priority: .userInitiated) {
             // Another Mac (no QR code) trusts the authority by now, from the Terminal step, so
             // its link is HTTPS; an iPhone or iPad doesn't until the profile is installed.
-            guard let url = supervisor.enrollmentURL(for: username, secure: !qrCode) else { return nil }
+            guard let url = try? await server.enrollmentURL(for: username, secure: !qrCode) else { return nil }
             return EnrollmentCode(url: url, issued: Date(), qrCode: qrCode ? QRCodeView.render(url.absoluteString) : nil)
         }.value
     }
@@ -218,7 +218,7 @@ struct EnrollmentRows: View {
         } buttons: {
             Button {
                 refreshes += 1
-                Task { code = await EnrollmentLink.issue(for: username, qrCode: qrCode, supervisor: model.supervisor) ?? code }
+                Task { code = await EnrollmentLink.issue(for: username, qrCode: qrCode, server: model.server) ?? code }
             } label: {
                 // Turns once per click, so it's clear the click took. A plain rotation: the
                 // discrete SF Symbols rotate effect (triggered by a value) doesn't play on
@@ -356,7 +356,7 @@ struct ManualSetupCard: View {
                 CopyableValue(label: "Principal path", value: "/dav/principals/\(username)/")
                 CopyableValue(label: "Fingerprint", value: snapshot.authorityFingerprint, small: true)
             }
-            Button("Download Certificate…") { model.saveAuthorityCertificate() }
+            Button("Download Certificate…") { Task { await model.saveAuthorityCertificate() } }
             Text("On an Apple device without a profile, use System Settings › Internet Accounts › Add Other Account › CalDAV or CardDAV, Account Type: Manual, with the same values.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -377,12 +377,12 @@ struct BlockedConnectionsCard: View {
                 SymbolBadge(.error, diameter: 20)
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Other Devices Can't Reach CalShare").font(.headline)
-                    Text("Something on this Mac refuses incoming connections to CalShare, almost always a firewall. Until that's fixed, other devices can't sync, and setup profiles fail to install.")
+                    Text("Something on this Mac refuses incoming connections to CalShare Helper, almost always a firewall. Until that's fixed, other devices can't sync, and setup profiles fail to install.")
                         .fixedSize(horizontal: false, vertical: true)
                     InstructionList(steps: [
-                        "Little Snitch: Add a rule that allows CalShare incoming TCP connections on ports \(https) and \(http) from the local network. A rule allowing outgoing connections doesn't cover this.",
-                        "macOS firewall: System Settings › Network › Firewall › Options, set CalShare to Allow incoming connections.",
-                        "Lulu or another firewall: Allow incoming connections for CalShare.",
+                        "Little Snitch: Add a rule that allows CalShare Helper incoming TCP connections on ports \(https) and \(http) from the local network. A rule allowing outgoing connections doesn't cover this.",
+                        "macOS firewall: System Settings › Network › Firewall › Options, set CalShare Helper to Allow incoming connections.",
+                        "Lulu or another firewall: Allow incoming connections for CalShare Helper.",
                     ])
                     FixButton(title: "Check Now", fix: .checkNetworkAccess, controlSize: .regular)
                 }
