@@ -209,36 +209,6 @@ public enum ICalendar {
         merged.children.sort { ($0.name == "VTIMEZONE" ? 0 : 1) < ($1.name == "VTIMEZONE" ? 0 : 1) }
         return ContentLineParser.serialize(merged)
     }
-
-    /// Splits an imported .ics file into one resource per UID.
-    public static func split(_ text: String) throws(CalendarValidationError) -> [(uid: String, data: Data)] {
-        let calendar = try parseCalendar(text)
-        let zones = calendar.children.filter { $0.name == "VTIMEZONE" }
-        var groups: [String: [ContentComponent]] = [:]
-        var order: [String] = []
-        for child in calendar.children where objectComponents.contains(child.name) {
-            let uid = child.property("UID")?.value ?? UUID().uuidString
-            if groups[uid] == nil { order.append(uid) }
-            groups[uid, default: []].append(child)
-        }
-        return order.map { uid in
-            var resource = ContentComponent(name: "VCALENDAR")
-            resource.properties = calendar.properties.filter { $0.name != "METHOD" && !$0.name.hasPrefix("X-WR") }
-            if !resource.properties.contains(where: { $0.name == "VERSION" }) {
-                resource.properties.insert(ContentProperty(name: "VERSION", group: nil, parameters: [:], value: "2.0"), at: 0)
-            }
-            if !resource.properties.contains(where: { $0.name == "PRODID" }) {
-                resource.properties.append(ContentProperty(name: "PRODID", group: nil, parameters: [:], value: "-//CalShare//CalShare 1.0//EN"))
-            }
-            var members = groups[uid] ?? []
-            if members.first?.property("UID") == nil {
-                members = members.map { var c = $0; c.properties.append(ContentProperty(name: "UID", group: nil, parameters: [:], value: uid)); return c }
-            }
-            let usedZones = Set(members.flatMap { $0.properties.compactMap { $0.parameter("TZID") } })
-            resource.children = zones.filter { usedZones.contains($0.property("TZID")?.value ?? "") } + members
-            return (uid, Data(ContentLineParser.serialize(resource).utf8))
-        }
-    }
 }
 
 // MARK: - Dates

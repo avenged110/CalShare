@@ -172,6 +172,9 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
                 var response = HTTPResponse.text(401, "Authentication required")
                 response.headers["WWW-Authenticate"] = "Basic realm=\"\(realm)\", charset=\"UTF-8\""
                 return response
+            case .unavailable:
+                // Not 401: the device would ask for its password again.
+                return .text(503, "The calendar database is temporarily unavailable.")
             case .lockedOut(let retryAfter):
                 var response = HTTPResponse.text(429, "Too many failed sign-in attempts. Try again later.")
                 response.headers["Retry-After"] = String(Int(retryAfter.rounded(.up)))
@@ -246,13 +249,20 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         case "principals":
             if segments.count == 1 { return .principals }
             guard segments.count == 2 else { throw DAVError.status(404, "Not found") }
-            return .principal(try ownUser(segments[1]))
+            if segments[1].lowercased() == user.username { return .principal(user) }
+            // Someone who shares with this account can be looked up, which is how a device
+            // names a shared calendar's owner. Anyone else stays unknown.
+            guard let other = try store.user(named: segments[1]), try store.areConnected(user.id, other.id) else {
+                throw DAVError.status(403, "Access to another account is not allowed")
+            }
+            return .principal(other)
         case "calendars", "addressbooks":
             let kind: CollectionKind = segments[0] == "calendars" ? .calendar : .addressBook
             if segments.count == 1 { return .homesRoot(kind) }
             let owner = try ownUser(segments[1])
             if segments.count == 2 { return .home(owner, kind) }
-            guard let collection = try store.collection(ownerID: owner.id, kind: kind, uri: segments[2]) else {
+            guard let collection = try store.collection(ownerID: owner.id, kind: kind, uri: segments[2])
+                    ?? store.collection(sharedWith: owner.id, kind: kind, uri: segments[2]) else {
                 if segments.count == 3 { return .missingCollection(owner, kind, segments[2]) }
                 throw DAVError.status(context.request.method == "PUT" ? 409 : 404, "The collection does not exist")
             }
@@ -295,11 +305,13 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
     }
 
     /// Resolves an href from a request body (relative or absolute URL) to a node.
-    private func resolveHref(_ href: String, _ context: Context) -> Node? {
+    /// Nil when the href names nothing here. A storage failure is thrown instead: reported
+    /// as missing, the item would be deleted from the device.
+    private func resolveHref(_ href: String, _ context: Context) throws -> Node? {
         var probe = HTTPRequest(method: "REPORT", target: href.trimmingCharacters(in: .whitespacesAndNewlines))
         probe.headers = context.request.headers
         guard let segments = URLPath.segments(probe.path), segments.first == "dav" else { return nil }
-        return try? resolve(Array(segments.dropFirst()), context: context, isRoot: false)
+        do { return try resolve(Array(segments.dropFirst()), context: context, isRoot: false) } catch is DAVError { return nil }
     }
 
     // MARK: Properties
@@ -339,7 +351,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
                 names += [QName(NS.carddav, "addressbook-description"), QName(NS.carddav, "supported-address-data"),
                           QName(NS.carddav, "max-resource-size")]
             }
-            if let dead = try? store.deadProperties(collectionID: collection.id) {
+            if let dead = try? store.deadProperties(of: collection) {
                 names += dead.map { QName($0.namespace, $0.name) }
             }
         case .object(_, _, _, .some):
@@ -354,12 +366,40 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         paths.map { "<d:href>\(XMLEscape.text($0))</d:href>" }.joined()
     }
 
-    private static let privilegeSetXML: String = {
-        let names = ["read", "write", "write-properties", "write-content", "bind", "unbind", "unlock",
-                     "read-acl", "read-current-user-privilege-set"]
-        return names.map { "<d:privilege><d:\($0)/></d:privilege>" }.joined()
+    private static func privilegeSet(_ names: [String]) -> String {
+        names.map { "<d:privilege><d:\($0)/></d:privilege>" }.joined()
             + "<d:privilege><cal:read-free-busy/></d:privilege>"
-    }()
+    }
+
+    private static let privilegeSetXML = privilegeSet(["read", "write", "write-properties", "write-content", "bind", "unbind", "unlock",
+                                                       "read-acl", "read-current-user-privilege-set"])
+    /// For a collection shared for viewing. Its properties can be written because the name
+    /// and color a member sets are its own.
+    private static let viewPrivilegeSetXML = privilegeSet(["read", "write-properties", "read-acl", "read-current-user-privilege-set"])
+    /// For an item in one, and for someone else's principal.
+    private static let readPrivilegeSetXML = privilegeSet(["read", "read-acl", "read-current-user-privilege-set"])
+
+    private static func privileges(on node: Node, for user: User) -> String {
+        switch node {
+        case .principal(let owner) where owner.id != user.id: readPrivilegeSetXML
+        case .collection(_, let collection) where collection.membership?.access == .view: viewPrivilegeSetXML
+        case .object(_, let collection, _, _) where collection.membership?.access == .view: readPrivilegeSetXML
+        default: privilegeSetXML
+        }
+    }
+
+    /// The principal that owns a collection: for a shared one, not the account reading it.
+    private static func ownerPath(_ user: User, _ collection: DAVCollection) -> String {
+        guard let membership = collection.membership else { return principalPath(user) }
+        return URLPath.build(["dav", "principals", membership.ownerUsername], collection: true)
+    }
+
+    /// Refuses a change to the contents of a collection shared for viewing.
+    private func requireEditing(_ collection: DAVCollection) throws {
+        guard collection.membership?.access != .view else {
+            throw DAVError.precondition(403, QName(NS.dav, "need-privileges"), "This calendar is shared for viewing only")
+        }
+    }
 
     /// The value of one property as inner XML, or nil when the node does not have it.
     private func propertyValue(_ name: QName, node: Node, context: Context) -> String? {
@@ -368,7 +408,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         switch (name.namespace, name.name) {
         case (NS.dav, "current-user-principal"): return hrefs([Self.principalPath(user)])
         case (NS.dav, "principal-collection-set"): return hrefs(["/dav/principals/"])
-        case (NS.dav, "current-user-privilege-set"): return Self.privilegeSetXML
+        case (NS.dav, "current-user-privilege-set"): return Self.privileges(on: node, for: user)
         default: break
         }
 
@@ -378,6 +418,16 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             case (NS.dav, "resourcetype"): return "<d:collection/>"
             case (NS.dav, "displayname"): return "CalShare"
             case (NS.dav, "supported-report-set"): return reportSet(["expand-property"], dav: true)
+            default: return nil
+            }
+
+        case .principal(let owner) where owner.id != user.id:
+            // Only who it is: its homes and everything else are its own business.
+            switch (name.namespace, name.name) {
+            case (NS.dav, "resourcetype"): return "<d:collection/><d:principal/>"
+            case (NS.dav, "displayname"): return XMLEscape.text(owner.displayName.isEmpty ? owner.username : owner.displayName)
+            case (NS.dav, "principal-URL"), (NS.dav, "owner"): return hrefs([Self.principalPath(owner)])
+            case (NS.caldav, "calendar-user-type"): return "INDIVIDUAL"
             default: return nil
             }
 
@@ -412,7 +462,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             switch (name.namespace, name.name) {
             case (NS.dav, "resourcetype"): return isCalendar ? "<d:collection/><cal:calendar/>" : "<d:collection/><card:addressbook/>"
             case (NS.dav, "displayname"): return XMLEscape.text(collection.displayName)
-            case (NS.dav, "owner"): return hrefs([Self.principalPath(owner)])
+            case (NS.dav, "owner"): return hrefs([Self.ownerPath(owner, collection)])
             case (NS.dav, "sync-token"): return XMLEscape.text(syncToken(collection))
             case (NS.calendarServer, "getctag"): return ctag(collection)
             case (NS.dav, "supported-report-set"):
@@ -435,7 +485,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
                 return collection.color.isEmpty ? nil : XMLEscape.text(collection.color)
             case (NS.apple, "calendar-order") where isCalendar: return String(collection.order)
             default:
-                return (try? store.deadProperties(collectionID: collection.id))?
+                return (try? store.deadProperties(of: collection))?
                     .first { $0.namespace == name.namespace && $0.name == name.name }?.xml
             }
 
@@ -450,7 +500,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             case (NS.dav, "getcontenttype"):
                 return isCalendar ? "text/calendar; charset=utf-8; component=\(resource.component.lowercased())" : "text/vcard; charset=utf-8"
             case (NS.dav, "owner"):
-                if case .object(let owner, _, _, _) = node { return hrefs([Self.principalPath(owner)]) }
+                if case .object(let owner, _, _, _) = node { return hrefs([Self.ownerPath(owner, collection)]) }
                 return nil
             case (NS.caldav, "calendar-data") where isCalendar, (NS.carddav, "address-data") where !isCalendar:
                 return XMLEscape.text(String(decoding: resource.data, as: UTF8.self))
@@ -474,10 +524,11 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         return "\(Self.syncTokenPrefix)\(epoch.isEmpty ? "" : epoch + "/")\(collection.id)/\(collection.syncToken)"
     }
 
-    /// The collection's ctag, which is also its ETag; it carries the token generation too.
+    /// The collection's ctag, which is also its ETag; it carries the token generation and the
+    /// collection's ID too, so a collection made again under a deleted one's name differs.
     func ctag(_ collection: DAVCollection) -> String {
         let epoch = store.syncEpoch
-        return "\"\(epoch.isEmpty ? "" : epoch + "-")\(collection.syncToken)\""
+        return "\"\(epoch.isEmpty ? "" : epoch + "-")\(collection.id)-\(collection.syncToken)\""
     }
 
     /// The counter in a sync token this database issued for `collection`, or nil if the
@@ -542,10 +593,10 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         writer.close(QName(NS.dav, "response"))
     }
 
-    private func multistatus(_ body: (inout XMLWriter) -> Void) -> HTTPResponse {
+    private func multistatus(_ body: (inout XMLWriter) throws -> Void) rethrows -> HTTPResponse {
         var writer = XMLWriter()
         writer.openRoot(QName(NS.dav, "multistatus"))
-        body(&writer)
+        try body(&writer)
         writer.close(QName(NS.dav, "multistatus"))
         return .xml(207, writer.output)
     }
@@ -587,6 +638,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
                 log("Account \(user.username) had no address book; recreating the default", level: .warning)
                 collections = [try store.createCollection(ownerID: user.id, kind: .addressBook, uri: "contacts", displayName: "Contacts")]
             }
+            collections += try store.collections(sharedWith: user.id, kind: kind)
             return collections.map { .collection(user, $0) }
         case .collection(let user, let collection):
             return try members(of: collection, withContents: withContents).map { .object(user, collection, $0.uri, $0) }
@@ -631,6 +683,8 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         switch node {
         case .collection(_, let collection):
             results = try applyProperties(operations, to: collection)
+        case .principal(let owner) where owner.id != context.user.id:
+            throw DAVError.status(403, "Access to another account is not allowed")
         case .principal, .home:
             // Clients store preferences such as default alarms on the home; they are accepted
             // but not persisted, which every client tolerates.
@@ -705,9 +759,12 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             return results.map { ($0.0, $0.1 == 200 ? 424 : $0.1) }
         }
         try store.transaction {
-            try store.updateCollection(collection.id, update)
+            // On a shared collection, a member's name, color, and order are its own. Its
+            // description and time zone stay the owner's: accepted, as on the home, but not kept.
+            if collection.membership != nil { try store.updateShare(collection, update) }
+            else { try store.updateCollection(collection.id, update) }
             for (name, xml) in dead {
-                try store.setDeadProperty(collectionID: collection.id, namespace: name.namespace, name: name.name, xml: xml)
+                try store.setDeadProperty(of: collection, namespace: name.namespace, name: name.name, xml: xml)
             }
         }
         return results
@@ -815,6 +872,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             if case .missingCollection = node { throw DAVError.status(409, "PUT needs an existing calendar or address book") }
             throw DAVError.status(405, "Cannot PUT to a collection")
         }
+        try requireEditing(collection)
         let request = context.request
         let data = request.body
         if data.count > maxResourceSize {
@@ -880,6 +938,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         let ifMatch = context.request.headers["If-Match"].map(Self.etags)
         switch node {
         case .object(_, let collection, let name, _):
+            try requireEditing(collection)
             switch try store.deleteResource(collectionID: collection.id, uri: name, ifMatch: ifMatch) {
             case .deleted: return .empty(204)
             case .notFound: throw DAVError.status(404, "Not found")
@@ -888,6 +947,12 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         case .collection(let user, let collection):
             if let ifMatch, !ifMatch.contains("*"), !ifMatch.contains(ctag(collection)) {
                 throw DAVError.status(412, "Precondition failed")
+            }
+            if let membership = collection.membership {
+                // Deleting a shared calendar on a device only takes it off that account.
+                try store.leaveShare(membership.id)
+                log("\(user.username) left \(membership.ownerUsername)'s shared calendar \(collection.id)")
+                return .empty(204)
             }
             do {
                 try store.deleteCollectionKeepingRequired(collection.id)
@@ -910,10 +975,12 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             if case .object(_, _, _, nil) = node { throw DAVError.status(404, "Not found") }
             throw DAVError.status(403, "Only calendar objects and contacts can be moved")
         }
-        guard let destination = context.request.headers["Destination"], let target = resolveHref(destination, context),
+        guard let destination = context.request.headers["Destination"], let target = try resolveHref(destination, context),
               case .object(_, let targetCollection, let targetName, let existing) = target else {
             throw DAVError.status(400, "Bad or unsupported Destination")
         }
+        try requireEditing(source)
+        try requireEditing(targetCollection)
         guard targetCollection.kind == source.kind else { throw DAVError.status(403, "Cannot move between calendars and address books") }
         // RFC 4918 §9.9.4: source and destination may not be the same resource.
         if targetCollection.id == source.id && targetName == name { throw DAVError.status(403, "Source and destination are the same") }
@@ -964,9 +1031,9 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
     private func multiget(_ node: Node, _ body: XMLElementNode, _ context: Context) throws -> HTTPResponse {
         let request = parsePropRequest(body)
         let hrefs = body.children(NS.dav, "href").map(\.trimmedText)
-        return multistatus { writer in
+        return try multistatus { writer in
             for href in hrefs {
-                if let target = resolveHref(href, context), case .object(_, _, _, .some) = target {
+                if let target = try resolveHref(href, context), case .object(_, _, _, .some) = target {
                     writeResponse(&writer, node: target, request: request, context: context)
                 } else {
                     writeStatusResponse(&writer, href: href, status: 404)
@@ -1235,7 +1302,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
     // requested properties are returned, and href-valued ones are expanded one level.
     private func expandProperty(_ node: Node, _ body: XMLElementNode, _ context: Context) throws -> HTTPResponse {
         let requested = body.children(NS.dav, "property")
-        return multistatus { writer in
+        return try multistatus { writer in
             writer.open(QName(NS.dav, "response"))
             writer.href(path(of: node, context))
             var found: [(QName, String)] = []
@@ -1254,7 +1321,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
                 let hrefs = (try? XMLRequestParser.parse(Data("<r xmlns:d=\"DAV:\">\(value)</r>".utf8)))?.children(NS.dav, "href").map(\.trimmedText) ?? []
                 var inner = XMLWriter()
                 for href in hrefs {
-                    guard let target = resolveHref(href, context) else { continue }
+                    guard let target = try resolveHref(href, context) else { continue }
                     let props = nested.map { QName($0.attributes["namespace"] ?? NS.dav, $0.attributes["name"] ?? "") }
                         .filter(\.hasWritableName)
                     let fakeProps = props.map { qname -> XMLElementNode in XMLElementNode(qname: qname) }

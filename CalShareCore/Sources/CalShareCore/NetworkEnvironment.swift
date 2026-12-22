@@ -31,8 +31,19 @@ public struct NetworkSnapshot: Sendable, Equatable {
 
     /// The LAN address devices use, from the private ranges the certificate authority may
     /// vouch for: a public one can't be in the server certificate, so nothing could use it.
+    /// Ethernet and Wi-Fi (en0, en1…) come before the bridges that virtual machines and
+    /// Internet Sharing add, which other devices usually can't reach.
     public var primaryLANAddress: String? {
-        usableAddresses.first { $0.family == .ipv4 && !$0.isTailscale && NameConstraints.permits(address: $0.address) }?.address
+        let candidates = usableAddresses.filter { $0.family == .ipv4 && !$0.isTailscale && NameConstraints.permits(address: $0.address) }
+        return (candidates.first { $0.interface.hasPrefix("en") } ?? candidates.first)?.address
+    }
+
+    /// Whether `host` reaches this Mac through Tailscale: a name in a tailnet, or one of
+    /// Tailscale's own addresses.
+    public static func isTailscaleHost(_ host: String) -> Bool {
+        if host.lowercased().hasSuffix(".ts.net") { return true }
+        return IPAddressBytes.parse(host) != nil
+            && InterfaceAddress(interface: "", address: host, family: host.contains(":") ? .ipv6 : .ipv4).isTailscale
     }
 
     public var tailscaleAddress: String? { usableAddresses.first { $0.isTailscale && $0.family == .ipv4 }?.address }

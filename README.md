@@ -7,10 +7,11 @@ A macOS 15 application for locally syncing calendars, contacts, and reminders wi
 - All calendars, events, reminders, address books, and contacts are still created and managed in Apple's first-party applications.
 - Server self-heals where possible. Listeners restart with backoff, a self-probe restarts a stuck server, and a damaged database is set aside and restored from the newest verified backup automatically.
 - Encrypted connections from a private certificate authority generated on your Mac; certificates are reissued automatically.
-- Optionally create multiple accounts, each with their own siloed content. Keep your data on your own devices and network.
+- Optionally create multiple accounts, each with their own content. Keep your data on your own devices and network.
 - Optionally show CalShare in the MenuBar. Since the application must be running for devices to sync, you can also optionally close the application to the MenuBar (removing it from the Dock), and have it launch directly to the MenuBar as well.
 - Automatic, verified backups every hour when anything has changed, with one-click restore. Export every calendar and address book to .ics and .vcf files.
-- Invitations/scheduling between accounts, shared calendars, and attachments are not supported at this time.
+- Share calendars and reminders lists between accounts, for viewing only or for editing, from the Accounts page. Everyone with access syncs the same content, while each account keeps its own name and color for it.
+- Invitations/scheduling between accounts, shared address books, and attachments are not supported at this time.
 
 ![CalShare showing the dashboard with the overview of the services it provides and their statuses](README_hero_image.png)
 

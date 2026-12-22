@@ -34,7 +34,6 @@ public enum NS {
     public static let carddav = "urn:ietf:params:xml:ns:carddav"
     public static let calendarServer = "http://calendarserver.org/ns/"
     public static let apple = "http://apple.com/ns/ical/"
-    public static let me = "http://me.com/_namespace/"
 
     /// Prefixes declared on every response root.
     static let prefixes: [(String, String)] = [
@@ -60,14 +59,6 @@ public final class XMLElementNode: @unchecked Sendable {
 
     public func children(_ namespace: String, _ name: String) -> [XMLElementNode] {
         children.filter { $0.qname == QName(namespace, name) }
-    }
-
-    public func descendant(_ namespace: String, _ name: String) -> XMLElementNode? {
-        for child in children {
-            if child.qname == QName(namespace, name) { return child }
-            if let found = child.descendant(namespace, name) { return found }
-        }
-        return nil
     }
 
     public var trimmedText: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }

@@ -54,6 +54,8 @@ struct SetupAssistant: View {
         } gutter: {
             footer
         }
+        // Setup resumes on the next launch, so it never stands in the way of quitting.
+        .background(AllowsQuitting())
         // From the server check on, the dashboard behind shows real status, matching
         // what this sheet shows.
         .onChange(of: step) { _, new in
@@ -133,7 +135,7 @@ struct SetupAssistant: View {
             GroupedTable {
                 ForEach(checkItems) { item in
                     HStack(alignment: .firstTextBaseline) {
-                        StatusBadge(item.state)
+                        SymbolBadge(item.state)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.title).font(.headline)
                             Text(item.summary).foregroundStyle(.secondary)
@@ -292,15 +294,7 @@ struct SetupAssistant: View {
             "This will quit CalShare. The setup assistant will open again on the next launch and you will need to complete the setup process before you can use the application.",
             action: "Quit"
         ) {
-            // AppKit silently refuses to terminate while a sheet is attached, so the sheet
-            // is detached first, in the same turn, and the app quits before anything redraws.
-            // Innermost first: the alert's own sheet may still be attached to the assistant's.
-            while let parent = NSApp.windows.first(where: { $0.attachedSheet != nil && $0.attachedSheet?.attachedSheet == nil }),
-                  let sheet = parent.attachedSheet {
-                parent.endSheet(sheet)
-            }
-            model.showSetupAssistant = false
-            NSApp.terminate(nil)
+            NSApp.terminatePastSheets()
         })
     }
 
@@ -386,7 +380,7 @@ struct DeviceWaitIndicator: View {
     var body: some View {
         HStack(spacing: 6) {
             if seen {
-                StatusBadge(.ok)
+                SymbolBadge(.ok)
                 Text(doneText).foregroundStyle(.green)
             } else {
                 ProgressView().controlSize(.small)

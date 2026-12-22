@@ -236,7 +236,7 @@ struct GroupedTable<Content: View>: View {
                 .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator.opacity(0.5)))
         case .card:
-            rows.cardChrome()
+            rows.fieldEdgeChrome(.card)
         }
     }
 }
@@ -439,39 +439,13 @@ struct Card<Header: View, Content: View>: View {
                 .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .topLeading)
-        .cardChrome()
+        .fieldEdgeChrome(.card)
     }
 }
 
-/// Film Tracker's FieldEdgeTreatment outline: the separator color at 20%, fading to
-/// nothing from a tenth of the way down.
-enum CardChrome {
-    static let borderGradient = LinearGradient(
-        stops: [
-            .init(color: Color(nsColor: .separatorColor).opacity(0.2), location: 0),
-            .init(color: Color(nsColor: .separatorColor).opacity(0.2), location: 0.1),
-            .init(color: Color(nsColor: .separatorColor).opacity(0), location: 1),
-        ],
-        startPoint: .top, endPoint: .bottom)
-}
-
-extension View {
-    /// The cards' chrome, Film Tracker's reorderable-table chrome (listContainerChrome,
-    /// FieldEdgeTreatment): the inset list's fill, an outline that fades out down the shape
-    /// so the lower edge is carried by the shadow, and a soft shadow.
-    ///
-    /// The shadow is cast by the fill alone. On the whole view, SwiftUI gives every layer
-    /// inside it (each text, label and glyph) a shadow of its own, and the compositor draws
-    /// each of those offscreen on every frame of a scroll: 105 of them on the Overview.
-    func cardChrome() -> some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        return background {
-            shape
-                .fill(Color(nsColor: .controlBackgroundColor))
-                .shadow(color: .black.opacity(0.16), radius: 1.5, x: 0, y: 1)
-        }
-        .overlay(shape.strokeBorder(CardChrome.borderGradient, lineWidth: 1))
-    }
+extension FieldEdgeStyle {
+    /// The cards' edge: the standard field edge, rounder.
+    static let card = FieldEdgeStyle(cornerRadius: 12)
 }
 
 /// The label column of a value table (CopyableValue rows and rows built like them).
@@ -680,95 +654,12 @@ struct PasswordField: View {
 
 // MARK: - Status badges
 
-/// A status indicator composed like Film Tracker's IndicatorBadge (ReleasesTable): a filled
-/// circle in the state's color with a bold white glyph centered on it. The glyph carries a
-/// half-point drop shadow so its edges hold on any saturated fill.
-///
-/// A new glyph comes in with SwiftUI's own SF Symbols replace transition, over the
-/// circle's crossfade to the new color.
-///
-/// Every badge (the sidebar's, the Overview's large one and the cards') is this one view
-/// and sets its own animations, so they behave identically wherever they sit.
-struct StatusBadge: View {
-    let glyph: String
-    let color: Color
-    let diameter: CGFloat
-    /// The glyph's point size, when not the usual share of the diameter.
-    let glyphSize: CGFloat?
-
+/// A health state's badge: UtilityKit's `SymbolBadge`, with the state's glyph on its color.
+/// Every badge (the sidebar's, the Overview's large one and the cards') is this one view,
+/// so they behave identically wherever they sit.
+extension SymbolBadge {
     init(_ state: HealthState, diameter: CGFloat = 16) {
-        self.init(glyph: state.glyph, color: state.color, diameter: diameter)
-    }
-
-    init(glyph: String, color: Color, diameter: CGFloat = 16, glyphSize: CGFloat? = nil) {
-        self.glyph = glyph
-        self.color = color
-        self.diameter = diameter
-        self.glyphSize = glyphSize
-        _shown = State(initialValue: Look(glyph: glyph, color: color))
-    }
-
-    private struct Look: Equatable {
-        var glyph: String
-        var color: Color
-    }
-
-    /// What is on screen. A new look is taken in by `onChange`, in an update of its own:
-    /// read straight from the inputs, it would share the transaction of whatever layout
-    /// change came with it, and the badge's animation would slide the badge along too.
-    @State private var shown: Look
-
-    var body: some View {
-        ZStack {
-            // A flat fill (which can blend from one color to the next) under the same
-            // light-to-dark sheen `Color.gradient` draws (which can't, so it jumped). The
-            // shadow is cast by the fill alone: on the fill and sheen together, each gets a
-            // shadow of its own, drawn offscreen on every frame of a scroll.
-            Circle()
-                .fill(shown.color)
-                .shadow(color: .black.opacity(0.2), radius: diameter / 32, y: diameter / 32)
-                .overlay(Circle().fill(LinearGradient(colors: [.white.opacity(0.15), .clear],
-                                                      startPoint: .top, endPoint: .bottom)))
-            // The glyph's shadow is a second copy of the glyph, darkened, blurred and
-            // dropped half a point, playing the same effects at the same moments: a shadow
-            // modifier on the glyph is drawn outside its symbol effects and doesn't turn.
-            ZStack {
-                glyphImage
-                    .foregroundStyle(.black.opacity(0.5))
-                    .blur(radius: 0.5)
-                    .offset(y: 0.5)
-                glyphImage
-                    .foregroundStyle(.white)
-            }
-            // Flattened into one layer, with room for the blur: left live, the blur is a
-            // filter the compositor redraws on every frame of a scroll. The circle stays
-            // outside, since flattening it clips its shadow and shifts its color.
-            .padding(2)
-            .drawingGroup()
-            .padding(-2)
-        }
-        .frame(width: diameter, height: diameter)
-        // The badge sets its own animations, whatever its surroundings turn off
-        // (ModelEnvironment, the sidebar): the replace transition and the circle's
-        // crossfade on a new look, and nothing on any other change. The outer modifier
-        // applies first, so the new look's animation is set after the reset.
-        .transaction(value: shown) { transaction in
-            transaction.animation = .easeInOut(duration: 0.2)
-        }
-        .transaction { transaction in
-            transaction.disablesAnimations = false
-            transaction.animation = nil
-        }
-        .onChange(of: Look(glyph: glyph, color: color)) { _, new in shown = new }
-        // Sits on a text baseline the way an SF Symbol would, centered on the capitals.
-        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + diameter * 0.3 }
-    }
-
-    private var glyphImage: some View {
-        Image(systemName: shown.glyph)
-            // Film Tracker's ratio: an 8pt glyph in a 14pt circle.
-            .font(.system(size: glyphSize ?? diameter * 8 / 14, weight: .bold))
-            .contentTransition(.symbolEffect(.replace))
+        self.init(systemName: state.glyph, color: state.color, diameter: diameter)
     }
 }
 
@@ -825,7 +716,7 @@ extension HealthState {
         }
     }
 
-    /// The glyph StatusBadge draws on the state's color.
+    /// The glyph SymbolBadge draws on the state's color.
     var glyph: String {
         switch self {
         case .ok: "checkmark"

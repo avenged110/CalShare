@@ -36,6 +36,32 @@ public struct DAVCollection: Sendable, Equatable, Identifiable {
     public var components: [String]
     public var syncToken: Int64
     public var createdAt: Date
+    /// Set when this is another account's collection, as the account it's shared with sees
+    /// it: `uri` is then its place in that account, and the name, color, and order are that
+    /// account's own. The ID, sync token, and contents are the owner's.
+    public var membership: ShareMembership?
+}
+
+/// What an account may do with a collection shared with it.
+public enum ShareAccess: String, Sendable, CaseIterable {
+    case view, edit
+}
+
+/// An account's side of a share.
+public struct ShareMembership: Sendable, Equatable {
+    public var id: Int64
+    public var access: ShareAccess
+    public var ownerUsername: String
+    public var ownerDisplayName: String
+    /// The name devices show the owner by.
+    public var ownerName: String { ownerDisplayName.isEmpty ? ownerUsername : ownerDisplayName }
+}
+
+/// The owner's side of a share: who has access, and how much.
+public struct CollectionShare: Sendable, Equatable, Identifiable {
+    public var id: String { username }
+    public var username: String
+    public var access: ShareAccess
 }
 
 public struct DAVResource: Sendable, Equatable {
@@ -75,6 +101,7 @@ public enum StoreError: Error, Equatable, CustomStringConvertible {
     case collectionExists
     case uidConflict(existingURI: String)
     case lastCollection
+    case notShareable
 
     public var description: String {
         switch self {
@@ -84,13 +111,14 @@ public enum StoreError: Error, Equatable, CustomStringConvertible {
         case .collectionExists: "A collection with that name already exists."
         case .uidConflict(let uri): "Another resource (\(uri)) already uses this UID."
         case .lastCollection: "An account must keep at least one calendar and one address book. Create another before deleting this one."
+        case .notShareable: "Only calendars and reminders lists can be shared, and only with another account."
         }
     }
 }
 
 public final class Store: @unchecked Sendable {
     public let db: SQLiteConnection
-    public static let schemaVersion = 3
+    public static let schemaVersion = 4
     /// Notified (on an arbitrary queue) after every committed change, for the dashboard.
     public let onChange = Locked<(@Sendable () -> Void)?>(nil)
 
@@ -121,9 +149,14 @@ public final class Store: @unchecked Sendable {
 
     public func close() { db.close() }
 
-    /// Fast structural check; false means the file should be treated as damaged.
-    public func quickCheck() -> Bool {
-        (try? db.queryOne("PRAGMA quick_check"))?.string("quick_check") == "ok"
+    /// Fast structural check; false means the file is damaged. Throws when the check itself
+    /// couldn't run (a full disk, a read error), which says nothing about the file.
+    public func quickCheck() throws -> Bool {
+        do {
+            return try db.queryOne("PRAGMA quick_check")?.string("quick_check") == "ok"
+        } catch let error as SQLiteError where error.isCorruption {
+            return false
+        }
     }
 
     public func checkpoint() { try? db.execute("PRAGMA wal_checkpoint(TRUNCATE)") }
@@ -196,6 +229,30 @@ public final class Store: @unchecked Sendable {
                 // component reads every row past its data column, contact photos and all,
                 // and the dashboard asks every few seconds.
                 try db.execute("CREATE INDEX IF NOT EXISTS resources_component ON resources(component, size);")
+            }
+            if version < 4 {
+                // A NULL name, color, or order follows the owner's.
+                try db.execute("""
+                CREATE TABLE shares (
+                    id INTEGER PRIMARY KEY,
+                    collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    access TEXT NOT NULL,
+                    uri TEXT NOT NULL,
+                    display_name TEXT,
+                    color TEXT,
+                    sort_order INTEGER,
+                    UNIQUE(collection_id, user_id),
+                    UNIQUE(user_id, uri)
+                );
+                CREATE TABLE share_properties (
+                    share_id INTEGER NOT NULL REFERENCES shares(id) ON DELETE CASCADE,
+                    namespace TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    xml TEXT NOT NULL,
+                    PRIMARY KEY(share_id, namespace, name)
+                );
+                """)
             }
             try db.execute("PRAGMA user_version = \(Self.schemaVersion)")
         }
@@ -272,11 +329,6 @@ public final class Store: @unchecked Sendable {
         try db.run("UPDATE users SET password_hash = ? WHERE id = ?", [.text(hash), .int(userID)])
     }
 
-    public func setDisplayName(_ name: String, for userID: Int64) throws {
-        try db.run("UPDATE users SET display_name = ? WHERE id = ?", [.text(name), .int(userID)])
-        notify()
-    }
-
     public func deleteUser(_ userID: Int64) throws {
         try db.run("DELETE FROM users WHERE id = ?", [.int(userID)])
         notify()
@@ -300,15 +352,24 @@ public final class Store: @unchecked Sendable {
     private func insertCollection(ownerID: Int64, kind: CollectionKind, uri: String, displayName: String,
                                   color: String, components: [String], order: Int,
                                   description: String = "", timezone: String = "") throws -> Int64 {
+        // Never an ID that was used before, which SQLite would hand out again once the newest
+        // collection is deleted: a device holding the deleted one's sync token would be told
+        // that nothing changed in the new one.
+        let last = try db.queryOne("""
+            SELECT MAX(IFNULL((SELECT MAX(id) FROM collections), 0),
+                       IFNULL((SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'last_collection_id'), 0)) AS id
+            """)?.int("id") ?? 0
+        let id = last + 1
+        try db.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('last_collection_id', ?)", [.text(String(id))])
         try db.run("""
-            INSERT INTO collections (owner_id, kind, uri, display_name, description, color, sort_order,
+            INSERT INTO collections (id, owner_id, kind, uri, display_name, description, color, sort_order,
                                      timezone, components, sync_token, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
             """,
-            [.int(ownerID), .text(kind.rawValue), .text(uri), .text(displayName), .text(description),
+            [.int(id), .int(ownerID), .text(kind.rawValue), .text(uri), .text(displayName), .text(description),
              .text(color), .int(Int64(order)), .text(timezone), .text(components.joined(separator: ",")),
              .double(Date().timeIntervalSince1970)])
-        return db.lastInsertRowID
+        return id
     }
 
     public func collections(ownerID: Int64, kind: CollectionKind) throws -> [DAVCollection] {
@@ -369,11 +430,6 @@ public final class Store: @unchecked Sendable {
         notify()
     }
 
-    public func deleteCollection(_ id: Int64) throws {
-        try db.run("DELETE FROM collections WHERE id = ?", [.int(id)])
-        notify()
-    }
-
     /// Deletes a collection unless it is the account's last calendar for events or its last
     /// address book. Checked in the same transaction as the delete, so it always reflects
     /// the collections that exist at that moment. Reminders lists aren't held back:
@@ -395,7 +451,139 @@ public final class Store: @unchecked Sendable {
         notify()
     }
 
+    // MARK: Sharing
+
+    /// Collections shared with an account, as it sees them. An unrenamed one takes the
+    /// owner's name, with whose it is added when the account already has one by that name
+    /// (every account starts with a "Reminders").
+    private static let sharedCollectionQuery = """
+        SELECT c.*, s.id AS share_id, s.access AS share_access, s.uri AS share_uri, s.display_name AS share_name,
+               s.color AS share_color, s.sort_order AS share_order,
+               u.username AS owner_username, u.display_name AS owner_display_name,
+               (EXISTS (SELECT 1 FROM collections o
+                        WHERE o.owner_id = s.user_id AND o.kind = c.kind AND o.display_name = c.display_name)
+                OR EXISTS (SELECT 1 FROM shares t JOIN collections o ON o.id = t.collection_id
+                           WHERE t.user_id = s.user_id AND t.id != s.id AND o.display_name = c.display_name)) AS ambiguous
+        FROM shares s JOIN collections c ON c.id = s.collection_id JOIN users u ON u.id = c.owner_id
+        """
+
+    private func sharedCollection(from row: SQLRow) -> DAVCollection {
+        var shared = collection(from: row)
+        // Anything unrecognized grants the least.
+        let membership = ShareMembership(id: row.int("share_id"), access: ShareAccess(rawValue: row.string("share_access")) ?? .view,
+                                         ownerUsername: row.string("owner_username"), ownerDisplayName: row.string("owner_display_name"))
+        shared.membership = membership
+        shared.uri = row.string("share_uri")
+        if row["share_name"] != .null { shared.displayName = row.string("share_name") }
+        else if row.int("ambiguous") != 0 {
+            shared.displayName = shared.displayName.isEmpty ? membership.ownerName : "\(shared.displayName) (\(membership.ownerName))"
+        }
+        if row["share_color"] != .null { shared.color = row.string("share_color") }
+        if row["share_order"] != .null { shared.order = Int(row.int("share_order")) }
+        return shared
+    }
+
+    public func collections(sharedWith userID: Int64, kind: CollectionKind) throws -> [DAVCollection] {
+        try db.query(Self.sharedCollectionQuery + " WHERE s.user_id = ? AND c.kind = ? ORDER BY u.username, c.sort_order, c.uri",
+                     [.int(userID), .text(kind.rawValue)]).map(sharedCollection(from:))
+    }
+
+    public func collection(sharedWith userID: Int64, kind: CollectionKind, uri: String) throws -> DAVCollection? {
+        try db.queryOne(Self.sharedCollectionQuery + " WHERE s.user_id = ? AND c.kind = ? AND s.uri = ?",
+                        [.int(userID), .text(kind.rawValue), .text(uri)]).map(sharedCollection(from:))
+    }
+
+    public func shares(of collectionID: Int64) throws -> [CollectionShare] {
+        try db.query("""
+            SELECT u.username, s.access FROM shares s JOIN users u ON u.id = s.user_id
+            WHERE s.collection_id = ? ORDER BY u.username
+            """, [.int(collectionID)]).map {
+            CollectionShare(username: $0.string("username"), access: ShareAccess(rawValue: $0.string("access")) ?? .view)
+        }
+    }
+
+    /// Gives an account access to a collection, changes its access, or (nil) takes it away.
+    /// Returns whether anything changed.
+    @discardableResult
+    public func setShare(of collectionID: Int64, with userID: Int64, access: ShareAccess?) throws -> Bool {
+        let changed: Bool = try db.transaction {
+            guard let collection = try collection(id: collectionID) else { throw StoreError.notFound }
+            guard collection.kind == .calendar, collection.ownerID != userID else { throw StoreError.notShareable }
+            let existing = try db.queryOne("SELECT id, access FROM shares WHERE collection_id = ? AND user_id = ?",
+                                           [.int(collectionID), .int(userID)])
+            guard let access else {
+                guard let existing else { return false }
+                try db.run("DELETE FROM shares WHERE id = ?", [.int(existing.int("id"))])
+                return true
+            }
+            if let existing {
+                guard existing.string("access") != access.rawValue else { return false }
+                try db.run("UPDATE shares SET access = ? WHERE id = ?", [.text(access.rawValue), .int(existing.int("id"))])
+                return true
+            }
+            guard try db.queryOne("SELECT id FROM users WHERE id = ?", [.int(userID)]) != nil else { throw StoreError.notFound }
+            // Collection IDs are never reused, so this is only ever taken by a calendar the
+            // account happened to give the same name.
+            var uri = "shared-\(collectionID)"
+            while try self.collection(ownerID: userID, kind: collection.kind, uri: uri) != nil { uri += "-" }
+            try db.run("INSERT INTO shares (collection_id, user_id, access, uri) VALUES (?, ?, ?, ?)",
+                       [.int(collectionID), .int(userID), .text(access.rawValue), .text(uri)])
+            return true
+        }
+        if changed { notify() }
+        return changed
+    }
+
+    /// Ends a share from the member's side.
+    public func leaveShare(_ id: Int64) throws {
+        try db.run("DELETE FROM shares WHERE id = ?", [.int(id)])
+        notify()
+    }
+
+    /// Sets the member's own name, color, and order for a collection shared with it. A name
+    /// that is empty or already the one shown keeps following the owner's.
+    public func updateShare(_ shared: DAVCollection, _ update: CollectionUpdate) throws {
+        guard let membership = shared.membership else { return }
+        try db.transaction {
+            if let value = update.displayName, value != shared.displayName {
+                try db.run("UPDATE shares SET display_name = ? WHERE id = ?", [value.isEmpty ? .null : .text(value), .int(membership.id)])
+            }
+            if let value = update.color { try db.run("UPDATE shares SET color = ? WHERE id = ?", [value.isEmpty ? .null : .text(value), .int(membership.id)]) }
+            if let value = update.order { try db.run("UPDATE shares SET sort_order = ? WHERE id = ?", [.int(Int64(value)), .int(membership.id)]) }
+        }
+        notify()
+    }
+
+    /// Whether either account shares something with the other.
+    public func areConnected(_ first: Int64, _ second: Int64) throws -> Bool {
+        try db.queryOne("""
+            SELECT 1 AS n FROM shares s JOIN collections c ON c.id = s.collection_id
+            WHERE (c.owner_id = ? AND s.user_id = ?) OR (c.owner_id = ? AND s.user_id = ?)
+            """, [.int(first), .int(second), .int(second), .int(first)]) != nil
+    }
+
     // MARK: Dead properties
+
+    /// The custom properties of a collection as its reader sees them: a member of a share
+    /// has its own.
+    public func deadProperties(of collection: DAVCollection) throws -> [(namespace: String, name: String, xml: String)] {
+        guard let membership = collection.membership else { return try deadProperties(collectionID: collection.id) }
+        return try db.query("SELECT namespace, name, xml FROM share_properties WHERE share_id = ?", [.int(membership.id)])
+            .map { ($0.string("namespace"), $0.string("name"), $0.string("xml")) }
+    }
+
+    public func setDeadProperty(of collection: DAVCollection, namespace: String, name: String, xml: String?) throws {
+        guard let membership = collection.membership else {
+            return try setDeadProperty(collectionID: collection.id, namespace: namespace, name: name, xml: xml)
+        }
+        if let xml {
+            try db.run("INSERT OR REPLACE INTO share_properties (share_id, namespace, name, xml) VALUES (?, ?, ?, ?)",
+                       [.int(membership.id), .text(namespace), .text(name), .text(xml)])
+        } else {
+            try db.run("DELETE FROM share_properties WHERE share_id = ? AND namespace = ? AND name = ?",
+                       [.int(membership.id), .text(namespace), .text(name)])
+        }
+    }
 
     public func deadProperties(collectionID: Int64) throws -> [(namespace: String, name: String, xml: String)] {
         try db.query("SELECT namespace, name, xml FROM dead_properties WHERE collection_id = ?", [.int(collectionID)])

@@ -109,7 +109,7 @@ struct SidebarStatusFooter: View {
         let state = model.hasLoaded ? model.snapshot.overallState : .working
         let revealed = model.statusRevealed
         HStack(spacing: 8) {
-            StatusBadge(glyph: revealed ? state.glyph : "gear", color: revealed ? state.color : .gray, diameter: 22)
+            SymbolBadge(systemName: revealed ? state.glyph : "gear", color: revealed ? state.color : .gray, diameter: 22)
             VStack(alignment: .leading, spacing: 1) {
                 Text(revealed ? OverallStatus.title(for: state) : OverallStatus.configuring)
                     .font(.callout.weight(.medium))

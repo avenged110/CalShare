@@ -87,11 +87,11 @@ struct VerifyDataSheet: View {
 
     @ViewBuilder private var summaryBadge: some View {
         if let report, report.isClean {
-            StatusBadge(glyph: "checkmark", color: .accentColor)
+            SymbolBadge(systemName: "checkmark", color: .accentColor)
         } else if report != nil {
-            StatusBadge(.warning)
+            SymbolBadge(.warning)
         } else if failure != nil {
-            StatusBadge(.error)
+            SymbolBadge(.error)
         }
     }
 
@@ -133,9 +133,9 @@ private struct ResultRow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 if result.isClean {
-                    StatusBadge(glyph: "checkmark", color: .accentColor)
+                    SymbolBadge(systemName: "checkmark", color: .accentColor)
                 } else {
-                    StatusBadge(.warning)
+                    SymbolBadge(.warning)
                 }
                 Text(result.name).lineLimit(1)
                 Text(result.isRemindersList ? "Reminders list" : result.kind == .calendar ? "Calendar" : "Address book").foregroundStyle(.tertiary)

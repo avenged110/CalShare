@@ -99,12 +99,11 @@ import Testing
         #expect(ICalendar.parseDuration("garbage") == nil)
     }
 
-    @Test func mergeAndSplitRoundTrip() throws {
+    @Test func mergeKeepsEveryEventAndItsTimeZone() throws {
         let merged = ICalendar.merge([Data(Fixtures.event(uid: "1").utf8), Data(Fixtures.timezoneEvent.utf8)], name: "Home")
-        let split = try ICalendar.split(merged)
-        #expect(split.map(\.uid).sorted() == ["1", "tz-1"])
-        for part in split { _ = try ICalendar.validate(part.data) }
-        #expect(String(decoding: split.first { $0.uid == "tz-1" }!.data, as: UTF8.self).contains("BEGIN:VTIMEZONE"))
+        let calendar = try #require(try ContentLineParser.parse(merged).first)
+        #expect(calendar.children.map(\.name) == ["VTIMEZONE", "VEVENT", "VEVENT"])
+        #expect(calendar.children.compactMap { $0.property("UID")?.value } == ["1", "tz-1"])
     }
 }
 

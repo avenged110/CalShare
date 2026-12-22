@@ -9,6 +9,7 @@ struct AccountsView: View {
     @Environment(AppModel.self) private var model
     @State private var showingNewAccount = false
     @State private var passwordReveal: PasswordReveal?
+    @State private var sharing: ShareTarget?
 
     var body: some View {
         HeaderedPage("Each account stores its own content. The individual calendars, their events, reminders, and contacts that make up this content are created and managed in Apple's applications.") {
@@ -24,7 +25,8 @@ struct AccountsView: View {
             ForEach(model.snapshot.accounts) { account in
                 AccountCard(account: account,
                             resetPassword: { confirmResetPassword(account) },
-                            delete: { confirmDelete(account) })
+                            delete: { confirmDelete(account) },
+                            share: { sharing = ShareTarget(id: $0.id, username: account.username) })
             }
         }
         .sheet(isPresented: $showingNewAccount) {
@@ -35,12 +37,17 @@ struct AccountsView: View {
             PasswordRevealSheet(reveal: reveal)
                 .environment(model)
         }
+        .sheet(item: $sharing) { target in
+            ShareSheet(target: target)
+                .environment(model)
+        }
     }
 
     private func confirmDelete(_ account: AccountSummary) {
+        let shares = account.collections.contains { !$0.shares.isEmpty }
         model.present(.confirm(
             "Delete the Account “\(account.username)”?",
-            "All of its calendars, reminders, and contacts will be removed from this server. A backup is taken first, and devices keep their local copies until they next sync.",
+            "All of its calendars, reminders, and contacts will be removed from this server\(shares ? ", including from the accounts it shares them with" : ""). A backup is taken first, and devices keep their local copies until they next sync.",
             action: "Delete Account", role: .destructive) { [model] in
                 Task { _ = await model.run("Couldn't Delete the Account") { [supervisor = model.supervisor] in try supervisor.deleteAccount(account.username) } }
             })
@@ -77,6 +84,7 @@ struct AccountCard: View {
     let account: AccountSummary
     let resetPassword: () -> Void
     let delete: () -> Void
+    let share: (CollectionSummary) -> Void
 
     var body: some View {
         Card {
@@ -107,49 +115,164 @@ struct AccountCard: View {
             }
         } content: {
             // Grouped by type: calendars, then reminders lists, then address books.
-            let isReminders: (CollectionSummary) -> Bool = { $0.components == ["VTODO"] }
-            let calendars = account.collections.filter { $0.kind == .calendar && !isReminders($0) }
-                + account.collections.filter { $0.kind == .calendar && isReminders($0) }
+            let calendars = Self.grouped(account.collections)
+            let shared = Self.grouped(account.sharedCollections)
             let books = account.collections.filter { $0.kind == .addressBook }
             // Fixed columns, with the name taking what's left: no name, however long, moves
             // the other columns.
             GroupedTable(dividers: .belowTitles, rowPadding: 4) {
-                CollectionRow(marker: EmptyView(), name: "Name", kind: "Type", count: "Contents")
+                CollectionRow(marker: EmptyView(), name: "Name", kind: "Type", count: "Contents") { Text("Sharing") }
                     .bold()
                     .foregroundStyle(.secondary)
                 ForEach(calendars) { collection in
-                    CollectionRow(marker: Circle().fill(Color(hexString: collection.color) ?? .accentColor).frame(width: 10, height: 10),
-                                  name: collection.displayName.isEmpty ? "Untitled" : collection.displayName,
-                                  kind: collection.components == ["VTODO"] ? "Reminders list" : "Calendar",
-                                  count: "\(collection.itemCount) item\(collection.itemCount == 1 ? "" : "s")")
+                    CollectionRow(collection) {
+                        Button(collection.shares.isEmpty ? "Share…" : "Shared (\(collection.shares.count))…") { share(collection) }
+                            .controlSize(.small)
+                            .disabled(model.snapshot.accounts.count < 2)
+                            .help(model.snapshot.accounts.count < 2 ? "Create another account to share this with"
+                                  : collection.shares.isEmpty ? "Share this with other accounts"
+                                  : "Shared with \(collection.shares.map(\.username).formatted(.list(type: .and)))")
+                    }
+                }
+                ForEach(shared) { collection in
+                    CollectionRow(collection) {
+                        Text(collection.membership?.access == .edit ? "Can edit" : "View only").foregroundStyle(.secondary)
+                    }
                 }
                 ForEach(books) { collection in
                     CollectionRow(marker: Image(systemName: "person.crop.square").foregroundStyle(.secondary),
                                   name: collection.displayName.isEmpty ? "Contacts" : collection.displayName,
                                   kind: "Address book",
-                                  count: "\(collection.itemCount) contact\(collection.itemCount == 1 ? "" : "s")")
+                                  count: "\(collection.itemCount) contact\(collection.itemCount == 1 ? "" : "s")") { Text(verbatim: "") }
                 }
             }
         }
     }
+
+    /// Calendars, then reminders lists.
+    private static func grouped(_ collections: [CollectionSummary]) -> [CollectionSummary] {
+        collections.filter { $0.kind == .calendar && !$0.isRemindersList } + collections.filter(\.isRemindersList)
+    }
 }
 
 /// One row of an account's collection table.
-private struct CollectionRow<Marker: View>: View {
+private struct CollectionRow<Marker: View, Sharing: View>: View {
     let marker: Marker
     let name: String
+    /// Whose it is, for one shared by another account.
+    var owner: String?
     let kind: String
     let count: String
+    @ViewBuilder let sharing: Sharing
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             marker.frame(width: 14)
-            Text(name).lineLimit(1).truncationMode(.tail)
+            // One text, so a long name is cut off as a whole rather than squeezing the owner.
+            (Text(name) + Text(owner.map { "  from \($0)" } ?? "").foregroundStyle(.secondary))
+                .lineLimit(1).truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .help(owner.map { "\(name), shared by \($0)" } ?? name)
             Text(kind).foregroundStyle(.secondary)
                 .frame(width: 130, alignment: .leading)
             Text(count).foregroundStyle(.secondary).monospacedDigit()
-                .frame(width: 110, alignment: .trailing)
+                .frame(width: 90, alignment: .trailing)
+            sharing
+                .frame(width: 92, alignment: .trailing)
+        }
+    }
+}
+
+extension CollectionRow where Marker == AnyView {
+    /// A calendar or reminders list.
+    init(_ collection: CollectionSummary, @ViewBuilder sharing: () -> Sharing) {
+        self.init(marker: AnyView(Circle().fill(Color(hexString: collection.color) ?? .accentColor).frame(width: 10, height: 10)),
+                  name: collection.displayName.isEmpty ? "Untitled" : collection.displayName,
+                  // Already in the name when it tells two apart.
+                  owner: collection.membership.flatMap { collection.displayName.hasSuffix("(\($0.ownerName))") ? nil : $0.ownerName },
+                  kind: collection.isRemindersList ? "Reminders list" : "Calendar",
+                  count: "\(collection.itemCount) item\(collection.itemCount == 1 ? "" : "s")",
+                  sharing: sharing)
+    }
+}
+
+// MARK: - Sharing
+
+/// The calendar or reminders list being shared, and whose it is.
+struct ShareTarget: Identifiable {
+    var id: Int64
+    var username: String
+}
+
+/// Who else has access to a calendar or reminders list. Changes apply as they're made;
+/// Done only closes.
+struct ShareSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let target: ShareTarget
+    /// Choices made here, shown at once rather than when the next snapshot arrives.
+    @State private var chosen: [String: ShareAccess?] = [:]
+    /// The last change made; the next waits for it, so quick ones apply in order.
+    @State private var lastChange: Task<Void, Never>?
+    /// Captured when the sheet opens, so it keeps its title and rows if the list is deleted
+    /// on a device meanwhile.
+    @State private var collection: CollectionSummary?
+    @State private var others: [AccountSummary] = []
+
+    var body: some View {
+        SheetChrome("Share \(collection.map { "“\($0.displayName.isEmpty ? "Untitled" : $0.displayName)”" } ?? "")", height: nil) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Accounts with access see this \(collection?.isRemindersList == true ? "list" : "calendar") alongside their own the next time their devices sync. Everyone who can edit it can add, change, and delete anything in it.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if others.count > 6 {
+                    PageScrollView { table }.frame(height: 300)
+                } else {
+                    table
+                }
+            }
+            .padding(20)
+        } gutter: {
+            HStack {
+                Spacer()
+                GutterButton("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .onAppear {
+            collection = model.snapshot.accounts.lazy.flatMap(\.collections).first { $0.id == target.id }
+            others = model.snapshot.accounts.filter { $0.username != target.username }
+        }
+    }
+
+    private var table: some View {
+        GroupedTable {
+            ForEach(others) { account in
+                TableRow(account.name, note: account.displayName.isEmpty ? nil : account.username) {
+                    MenuPicker(selection: Binding(get: { access(of: account.username) }, set: { setAccess($0, for: account.username) }),
+                               items: [.option(tag: nil, title: "Not Shared"),
+                                       .option(tag: .view, title: "View Only"),
+                                       .option(tag: .edit, title: "Can Edit")], width: 130)
+                }
+            }
+        }
+    }
+
+    private func access(of username: String) -> ShareAccess? {
+        if let choice = chosen[username] { return choice }
+        return collection?.shares.first { $0.username == username }?.access
+    }
+
+    private func setAccess(_ access: ShareAccess?, for username: String) {
+        let previous = self.access(of: username)
+        guard access != previous else { return }
+        chosen[username] = .some(access)
+        let (id, earlier) = (target.id, lastChange)
+        lastChange = Task {
+            await earlier?.value
+            if await model.run("Couldn't Change Sharing", { [supervisor = model.supervisor] in
+                try supervisor.setShare(of: id, with: username, access: access)
+            }) == nil { chosen[username] = .some(previous) }
         }
     }
 }

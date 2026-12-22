@@ -176,8 +176,6 @@ public struct HTTPRequestParser {
         self.limits = limits; self.remoteAddress = remoteAddress; self.isSecure = isSecure
     }
 
-    public var hasBufferedData: Bool { !buffer.isEmpty || pending != nil }
-
     public mutating func feed(_ data: Data) { buffer.append(data) }
 
     /// Returns the next event, or nil if more bytes are needed.

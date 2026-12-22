@@ -27,11 +27,11 @@ import Testing
         let url = Fixtures.temporaryDirectory().appendingPathComponent("s.sqlite")
         do {
             let store = try Store(url: url)
-            try store.db.execute("DROP INDEX resources_component; PRAGMA user_version = 2;")
+            try store.db.execute("DROP INDEX resources_component; DROP TABLE share_properties; DROP TABLE shares; PRAGMA user_version = 2;")
             store.close()
         }
         let store = try Store(url: url)
-        #expect(try store.db.queryOne("PRAGMA user_version")?.int("user_version") == 3)
+        #expect(try store.db.queryOne("PRAGMA user_version")?.int("user_version") == Int64(Store.schemaVersion))
         let index = try store.db.queryOne("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'resources_component'")
         #expect(index != nil)
         let plan = try store.db.query("EXPLAIN QUERY PLAN SELECT COUNT(*) AS n FROM resources WHERE component = 'VEVENT'")

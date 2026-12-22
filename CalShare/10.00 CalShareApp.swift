@@ -30,7 +30,7 @@ struct CalShareApp: App {
         .defaultSize(width: Layout.windowWidth, height: Layout.windowHeight)
         .commands {
             // About CalShare, with ⌘? now that there's no Help menu to own it.
-            AppInfoCommands(appName: "CalShare")
+            AppInfoCommands(appName: "CalShare") { AboutPanel.show() }
             CommandGroup(replacing: .newItem) {}
             CommandGroup(replacing: .appSettings) {
                 NavigationCommand(title: "Settings…", item: .settings, model: appDelegate.model)
@@ -387,4 +387,30 @@ final class WindowProbeView: NSView {
         super.viewDidMoveToWindow()
         if let hostWindow { onAttach?(hostWindow) }
     }
+}
+
+// MARK: - Quitting with a sheet attached
+
+extension NSApplication {
+    /// Quits as Quit CalShare in the app menu does, from a button in a sheet or an alert.
+    ///
+    /// AppKit ignores `terminate(_:)` while a sheet is attached, unless the sheet's window
+    /// says otherwise. Sheets aren't ended here: ending one only starts its dismissal, so
+    /// waiting for it to detach would never return.
+    func terminatePastSheets() {
+        for window in windows { window.preventsApplicationTerminationWhenModal = false }
+        terminate(nil)
+    }
+}
+
+/// Lets Quit CalShare, the Dock, logging out and shutting down work while the sheet this
+/// is in the background of is open. For a sheet with nothing in it to lose.
+struct AllowsQuitting: NSViewRepresentable {
+    func makeNSView(context: Context) -> WindowProbeView {
+        let probe = WindowProbeView(frame: .zero)
+        probe.onAttach = { $0.preventsApplicationTerminationWhenModal = false }
+        return probe
+    }
+
+    func updateNSView(_ nsView: WindowProbeView, context: Context) {}
 }

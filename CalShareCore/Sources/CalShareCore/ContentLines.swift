@@ -43,33 +43,45 @@ public struct ContentParseError: Error, CustomStringConvertible, Equatable {
 
 public enum ContentLineParser {
     /// Unfolds lines: a line beginning with a space or tab continues the previous one.
+    ///
+    /// Works on bytes, as folding does (RFC 5545 §3.1): a continuation can begin with a
+    /// combining mark or a variation selector, which makes one Character with the space
+    /// before it, and "\r\n" is one Character too.
     public static func unfold(_ text: String) -> [String] {
+        let bytes = Array(text.utf8)
         var lines: [String] = []
-        var current: String?
-        // Normalize CRLF and lone CR to LF before splitting.
-        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        for rawLine in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
-            if let first = rawLine.first, first == " " || first == "\t" {
-                // Appended in place: a long value (a contact photo) is folded into
-                // thousands of lines, and rebuilding it for each one is quadratic.
-                if current == nil { current = "" }
-                current!.append(contentsOf: rawLine.dropFirst())
-            } else {
-                if let current, !current.isEmpty { lines.append(current) }
-                current = String(rawLine)
-            }
+        var current: [UInt8] = []
+        func finish() {
+            if !current.isEmpty { lines.append(String(decoding: current, as: UTF8.self)) }
+            current.removeAll(keepingCapacity: true)
         }
-        if let current, !current.isEmpty { lines.append(current) }
+        var start = 0
+        while start < bytes.count {
+            var end = start
+            while end < bytes.count, bytes[end] != 0x0A, bytes[end] != 0x0D { end += 1 }
+            if end > start, bytes[start] == 0x20 || bytes[start] == 0x09 {
+                current.append(contentsOf: bytes[(start + 1)..<end])
+            } else {
+                finish()
+                current.append(contentsOf: bytes[start..<end])
+            }
+            // CRLF, a bare LF and a lone CR each end a line.
+            if end + 1 < bytes.count, bytes[end] == 0x0D, bytes[end + 1] == 0x0A { end += 1 }
+            start = end + 1
+        }
+        finish()
         return lines
     }
 
-    public static func parseLine(_ line: String) throws -> ContentProperty {
+    /// Compares scalars, not Characters: a delimiter followed by a combining mark is still
+    /// a delimiter.
+    public static func parseLine(_ text: String) throws -> ContentProperty {
+        let line = text.unicodeScalars
         var nameEnd = line.startIndex
         while nameEnd < line.endIndex, line[nameEnd] != ";", line[nameEnd] != ":" {
             nameEnd = line.index(after: nameEnd)
         }
-        guard nameEnd < line.endIndex else { throw ContentParseError("Line has no value: \(line.prefix(60))") }
+        guard nameEnd < line.endIndex else { throw ContentParseError("Line has no value: \(text.prefix(60))") }
         var fullName = String(line[line.startIndex..<nameEnd])
         guard !fullName.isEmpty else { throw ContentParseError("Line has no name") }
         var group: String?
@@ -83,7 +95,7 @@ public enum ContentLineParser {
         while index < line.endIndex, line[index] == ";" {
             index = line.index(after: index)
             var paramNameEnd = index
-            while paramNameEnd < line.endIndex, !"=;:".contains(line[paramNameEnd]) {
+            while paramNameEnd < line.endIndex, !"=;:".unicodeScalars.contains(line[paramNameEnd]) {
                 paramNameEnd = line.index(after: paramNameEnd)
             }
             let paramName = String(line[index..<paramNameEnd]).uppercased()
@@ -102,7 +114,7 @@ public enum ContentLineParser {
                         index = line.index(after: close)
                     } else {
                         let start = index
-                        while index < line.endIndex, !",;:".contains(line[index]) {
+                        while index < line.endIndex, !",;:".unicodeScalars.contains(line[index]) {
                             index = line.index(after: index)
                         }
                         values.append(String(line[start..<index]))
@@ -117,7 +129,7 @@ public enum ContentLineParser {
             if !paramName.isEmpty { parameters[paramName, default: []].append(contentsOf: values) }
         }
         guard index < line.endIndex, line[index] == ":" else {
-            throw ContentParseError("Malformed parameters: \(line.prefix(60))")
+            throw ContentParseError("Malformed parameters: \(text.prefix(60))")
         }
         let value = String(line[line.index(after: index)...])
         return ContentProperty(name: fullName.uppercased(), group: group, parameters: parameters, value: value)
@@ -151,20 +163,17 @@ public enum ContentLineParser {
 
     /// Unescapes a TEXT value (\\n, \\, \\; \\,).
     public static func unescapeText(_ value: String) -> String {
-        guard value.contains("\\") else { return value }
-        var out = ""
-        var iterator = value.makeIterator()
-        while let character = iterator.next() {
-            if character == "\\", let next = iterator.next() {
-                switch next {
-                case "n", "N": out.append("\n")
-                default: out.append(next)
-                }
+        guard value.utf8.contains(UInt8(ascii: "\\")) else { return value }
+        var out = String.UnicodeScalarView()
+        var iterator = value.unicodeScalars.makeIterator()
+        while let scalar = iterator.next() {
+            if scalar == "\\", let next = iterator.next() {
+                out.append(next == "n" || next == "N" ? "\n" : next)
             } else {
-                out.append(character)
+                out.append(scalar)
             }
         }
-        return out
+        return String(out)
     }
 
     /// Serializes a component back to text with CRLF endings and 75-octet folding.
@@ -190,7 +199,7 @@ public enum ContentLineParser {
                 var line = (property.group.map { $0 + "." } ?? "") + property.name
                 for (name, values) in property.parameters.sorted(by: { $0.key < $1.key }) {
                     let rendered = values.map { value in
-                        value.contains(where: { ",;:".contains($0) }) ? "\"\(value)\"" : value
+                        value.unicodeScalars.contains(where: { ",;:".unicodeScalars.contains($0) }) ? "\"\(value)\"" : value
                     }
                     line += ";\(name)=" + rendered.joined(separator: ",")
                 }

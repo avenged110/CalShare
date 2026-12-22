@@ -19,6 +19,9 @@ public struct SQLiteError: Error, CustomStringConvertible {
         let primary = code & 0xFF
         return primary == SQLITE_CORRUPT || primary == SQLITE_NOTADB
     }
+
+    /// True when the disk couldn't give the file back.
+    public var isReadFailure: Bool { code & 0xFF == SQLITE_IOERR }
 }
 
 public enum SQLValue: Sendable, Equatable {
@@ -40,11 +43,6 @@ public struct SQLRow: Sendable {
         return 0
     }
 
-    public func optionalInt(_ name: String) -> Int64? {
-        if case .int(let value) = self[name] { return value }
-        return nil
-    }
-
     public func string(_ name: String) -> String {
         switch self[name] {
         case .text(let value): return value
@@ -52,11 +50,6 @@ public struct SQLRow: Sendable {
         case .int(let value): return String(value)
         default: return ""
         }
-    }
-
-    public func optionalString(_ name: String) -> String? {
-        if case .null = self[name] { return nil }
-        return string(name)
     }
 
     public func data(_ name: String) -> Data {

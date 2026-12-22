@@ -99,6 +99,12 @@ public struct CollectionSummary: Sendable, Equatable, Identifiable {
     public var color: String
     public var components: [String]
     public var itemCount: Int
+    /// The accounts this is shared with.
+    public var shares: [CollectionShare] = []
+    /// Set when this belongs to another account that shares it with this one.
+    public var membership: ShareMembership?
+
+    public var isRemindersList: Bool { kind == .calendar && components == ["VTODO"] }
 }
 
 public struct AccountSummary: Sendable, Equatable, Identifiable {
@@ -107,6 +113,11 @@ public struct AccountSummary: Sendable, Equatable, Identifiable {
     public var displayName: String
     public var createdAt: Date
     public var collections: [CollectionSummary]
+    /// Other accounts' calendars and reminders lists that this account has access to.
+    public var sharedCollections: [CollectionSummary] = []
+
+    /// The name to show for the account.
+    public var name: String { displayName.isEmpty ? username : displayName }
 }
 
 public struct SupervisorSnapshot: Sendable, Equatable {
@@ -160,6 +171,8 @@ public struct SupervisorSnapshot: Sendable, Equatable {
 public struct CalSharePaths: Sendable {
     public var base: URL
     public var database: URL { base.appendingPathComponent("calshare.sqlite") }
+    /// Where a backup is made ready before it replaces the database.
+    var stagedDatabase: URL { base.appendingPathComponent("calshare.sqlite.restoring") }
     public var configuration: URL { base.appendingPathComponent("config.json") }
     /// The devices that have signed in, so they are still known after a relaunch.
     public var clients: URL { base.appendingPathComponent("clients.json") }
@@ -178,7 +191,7 @@ public struct CalSharePaths: Sendable {
     /// Everything CalShare keeps in `base`. The folder also holds macOS's own links
     /// (AddressBook, iCloud…), so erasing removes these and nothing else.
     var ownedItems: [URL] {
-        [database, URL(fileURLWithPath: database.path + "-wal"), URL(fileURLWithPath: database.path + "-shm"),
+        [database, URL(fileURLWithPath: database.path + "-wal"), URL(fileURLWithPath: database.path + "-shm"), stagedDatabase,
          configuration, clients, backups, certificates, damaged]
     }
 
@@ -471,11 +484,22 @@ public final class Supervisor: @unchecked Sendable, Loggable {
 
     private func openStore() {
         databaseHealth = (.working, "Opening…", nil)
+        let isNew = !FileManager.default.fileExists(atPath: paths.database.path)
+        // Never an empty database in place of a missing one while a backup has the data:
+        // every device would sync to it and delete its own copy.
+        if isNew, hasUsableBackup {
+            recoverDatabase(reason: "its file was missing")
+            return
+        }
         do {
             let store = try Store(url: paths.database)
-            guard store.quickCheck() else {
+            do {
+                guard try store.quickCheck() else { throw SQLiteError(code: 11, message: "The integrity check failed") }
+                // Devices may still hold tokens from a database that used to be here.
+                if isNew { try store.renewSyncEpoch() }
+            } catch {
                 store.close()
-                throw SQLiteError(code: 11, message: "The integrity check failed")
+                throw error
             }
             install(store)
             databaseHealth = (.ok, "Healthy", nil)
@@ -500,7 +524,10 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         let known = davHandler?.clients.current ?? loadClients()
         handler.clients.withLock { $0 = known }
         handler.onUnreadableResource.withLock { callback in
-            callback = { [weak self] message in self?.queue.async { self?.fault(.unreadableData, message) } }
+            callback = { [weak self] message in
+                guard let self else { return }
+                self.queue.async { self.fault(.unreadableData, message) }
+            }
         }
         handler.onRequest.withLock { callback in
             callback = { [weak self] entry in
@@ -522,53 +549,149 @@ public final class Supervisor: @unchecked Sendable, Loggable {
     }
 
     /// Sets the damaged database aside and restores the newest backup that verifies.
+    ///
+    /// The replacement is made ready first, and if it can't be, or the damaged file can't be
+    /// set aside, nothing is replaced and maintenance tries again: an empty database is only
+    /// for when there is no usable backup, because devices sync to whatever is here.
     private func recoverDatabase(reason: String) {
         store?.close()
         store = nil
-        let stamp = Int(Date().timeIntervalSince1970)
-        let folder = paths.damaged.appendingPathComponent("\(stamp)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for suffix in ["", "-wal", "-shm"] {
-            let source = URL(fileURLWithPath: paths.database.path + suffix)
-            if FileManager.default.fileExists(atPath: source.path) {
-                try? FileManager.default.moveItem(at: source, to: folder.appendingPathComponent(source.lastPathComponent))
-            }
-        }
-        record(.error, "The database was damaged (\(reason)). It was moved aside to Damaged/\(stamp).")
+        var restored: BackupRecord?
+        var failure: (any Error)?
         for candidate in backups.list() where BackupManager.verify(candidate.url) {
             do {
-                try FileManager.default.copyItem(at: candidate.url, to: paths.database)
-                let store = try Store(url: paths.database)
-                try store.renewSyncEpoch()
-                install(store)
-                let when = DateFormatter.localizedString(from: candidate.date, dateStyle: .medium, timeStyle: .short)
-                databaseHealth = (.warning, "Restored from backup", "Recovered automatically from the backup taken \(when). Each device syncs again in full to match it.")
-                record(.success, "Restored the database from the backup taken \(when).")
-                return
+                try stage(candidate)
+                restored = candidate
+                break
             } catch {
-                try? FileManager.default.removeItem(at: paths.database)
+                failure = error
             }
         }
+        if restored == nil, let failure {
+            databaseHealth = (.error, "Couldn't restore a backup", "The database can't be used (\(reason)), and restoring a backup failed: \(failure). CalShare will retry.")
+            record(.error, "The database can't be used (\(reason)), and restoring a backup failed: \(failure). CalShare will retry.")
+            return
+        }
         do {
+            if let folder = try setDatabaseAside() {
+                record(.error, "The database was damaged (\(reason)). It was moved aside to Damaged/\(folder).")
+            } else {
+                record(.error, "The database couldn't be used: \(reason).")
+            }
+            if restored != nil { try FileManager.default.moveItem(at: paths.stagedDatabase, to: paths.database) }
             let store = try Store(url: paths.database)
             // A fresh database reuses collection IDs and counters too.
-            try store.renewSyncEpoch()
+            if restored == nil { try store.renewSyncEpoch() }
             install(store)
+        } catch {
+            databaseHealth = (.error, "Could not replace the database", "\(error)")
+            record(.error, "The database could not be replaced: \(error). CalShare will retry.")
+            return
+        }
+        if let restored {
+            let when = DateFormatter.localizedString(from: restored.date, dateStyle: .medium, timeStyle: .short)
+            databaseHealth = (.warning, "Restored from backup", "Recovered automatically from the backup taken \(when). Each device syncs again in full to match it.")
+            record(.success, "Restored the database from the backup taken \(when).")
+        } else {
             databaseHealth = (.error, "Started with an empty database", "No usable backup was found. Your devices still have their copies; re-adding the account will upload them again.")
             record(.error, "No usable backup was found; started a new, empty database.")
-        } catch {
-            databaseHealth = (.error, "Could not create a database", "\(error)")
         }
+    }
+
+    /// Copies a backup next to the database and gives it a new token generation, so that
+    /// moving it into place is all that's left: every device must sync afresh against it.
+    private func stage(_ record: BackupRecord) throws {
+        let staged = paths.stagedDatabase
+        func discard() {
+            try? FileManager.default.removeItem(at: staged)
+            BackupManager.removeSidecars(of: staged)
+        }
+        discard()
+        do {
+            try FileManager.default.copyItem(at: record.url, to: staged)
+            let store = try Store(url: staged)
+            defer { store.close() }
+            try store.renewSyncEpoch()
+            // Everything has to be in the one file that gets moved.
+            try store.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        } catch {
+            discard()
+            throw error
+        }
+        BackupManager.removeSidecars(of: staged)
+    }
+
+    /// Moves the database's files to a folder of their own in Damaged, and returns the
+    /// folder's name; nil when there was no database.
+    private func setDatabaseAside() throws -> String? {
+        let files = FileManager.default
+        let sources = ["", "-wal", "-shm"].map { URL(fileURLWithPath: paths.database.path + $0) }.filter { files.fileExists(atPath: $0.path) }
+        guard !sources.isEmpty else { return nil }
+        var stamp = Int(Date().timeIntervalSince1970)
+        while files.fileExists(atPath: paths.damaged.appendingPathComponent("\(stamp)").path) { stamp += 1 }
+        let name = "\(stamp)"
+        let folder = paths.damaged.appendingPathComponent(name, isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        for source in sources { try files.moveItem(at: source, to: folder.appendingPathComponent(source.lastPathComponent)) }
+        return name
+    }
+
+    private static let databaseUnchecked = "Couldn't be checked"
+
+    /// The database failed in use, but nothing says its file is damaged. An error, so that
+    /// the card offers Check & Repair.
+    private func databaseCheckFailed(_ error: any Error) {
+        databaseHealth = (.error, Self.databaseUnchecked, "\(error)")
+    }
+
+    /// Whether there is a backup to go back to.
+    private var hasUsableBackup: Bool { backups.list().contains { BackupManager.verify($0.url) } }
+
+    /// Check & Repair on the Database card.
+    private func repairDatabase() {
+        do {
+            if let store, try store.quickCheck() {
+                // Also clears what the card said about an earlier recovery.
+                databaseHealth = (.ok, "Healthy", nil)
+                record(.success, "The database checked out fine; no repair was needed.")
+                return
+            }
+        } catch {
+            // A file that can't be read isn't coming back; anything else may pass.
+            guard (error as? SQLiteError)?.isReadFailure == true, hasUsableBackup else {
+                databaseCheckFailed(error)
+                record(.error, "The database couldn't be checked: \(error)")
+                return
+            }
+        }
+        httpsServer?.stop()
+        httpsServer = nil
+        if store == nil {
+            openStore()
+            // It still can't be opened, and trying again hasn't helped: go back to a backup.
+            if store == nil, hasUsableBackup { recoverDatabase(reason: "repair requested") }
+        } else {
+            recoverDatabase(reason: "repair requested")
+        }
+        startServers()
     }
 
     private func storageErrorObserved() {
         guard let store, running else { return }
-        if !store.quickCheck() {
-            httpsServer?.stop()
-            httpsServer = nil
-            recoverDatabase(reason: "integrity check failed while serving")
-            startServers()
+        do {
+            guard try !store.quickCheck() else {
+                if databaseHealth.1 == Self.databaseUnchecked { databaseHealth = (.ok, "Healthy", nil) }
+                return
+            }
+        } catch {
+            databaseCheckFailed(error)
+            log("Couldn't check the database after a storage error: \(error)", level: .warning)
+            return
         }
+        httpsServer?.stop()
+        httpsServer = nil
+        recoverDatabase(reason: "integrity check failed while serving")
+        startServers()
     }
 
     // MARK: Certificates
@@ -689,7 +812,10 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             }
             observe(server, key: "https")
             server.onSendFailure.withLock { callback in
-                callback = { [weak self] message in self?.queue.async { self?.fault(.cutOff, message) } }
+                callback = { [weak self] message in
+                    guard let self else { return }
+                    self.queue.async { self.fault(.cutOff, message) }
+                }
             }
             httpsServer = server
             server.start()
@@ -763,8 +889,17 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         bonjour.advertise(name: configuration.serverName, port: port)
     }
 
-    private func networkChanged() {
-        let fresh = NetworkEnvironment.snapshot()
+    private func networkChanged() { networkChanged(to: NetworkEnvironment.snapshot()) }
+
+    /// Puts the Mac on a made-up network, for tests.
+    func simulateNetwork(_ snapshot: NetworkSnapshot) { sync { networkChanged(to: snapshot) } }
+
+    private func networkChanged(to latest: NetworkSnapshot) {
+        var fresh = latest
+        // A name that can't be read for a moment hasn't changed. Taken as a change, it would
+        // drop the .local name devices use from the certificate.
+        if fresh.localHostName.isEmpty { fresh.localHostName = network.localHostName }
+        if fresh.computerName.isEmpty { fresh.computerName = network.computerName }
         guard fresh != network else { return }
         let oldName = network.bonjourHostName
         network = fresh
@@ -795,10 +930,26 @@ public final class Supervisor: @unchecked Sendable, Loggable {
     /// Whether devices are given the .local name.
     private var usesLocalName: Bool { configuration.preferredHostname == nil && !network.bonjourHostName.isEmpty }
 
+    /// The Tailscale name or address devices were given, while Tailscale is disconnected on
+    /// this Mac. It works again by itself once Tailscale reconnects.
+    private var disconnectedTailscaleHost: String? {
+        guard let preferred = configuration.preferredHostname, NetworkSnapshot.isTailscaleHost(preferred),
+              network.tailscaleAddress == nil else { return nil }
+        return preferred
+    }
+
+    /// The Tailscale address devices were given, when this Mac now has a different one.
+    private var lostTailscaleAddress: String? {
+        guard let preferred = configuration.preferredHostname, NetworkSnapshot.isTailscaleHost(preferred),
+              IPAddressBytes.parse(preferred) != nil, network.tailscaleAddress != nil,
+              !network.usableAddresses.contains(where: { $0.address == preferred }) else { return nil }
+        return preferred
+    }
+
     /// The IP address devices were given, when it is one this Mac no longer has. Every
     /// device set up with it has stopped syncing.
     private var lostDeviceAddress: String? {
-        guard let preferred = configuration.preferredHostname, IPAddressBytes.parse(preferred) != nil,
+        guard let preferred = configuration.preferredHostname, !NetworkSnapshot.isTailscaleHost(preferred), IPAddressBytes.parse(preferred) != nil,
               network.primaryLANAddress != nil, !network.usableAddresses.contains(where: { $0.address == preferred }) else { return nil }
         return preferred
     }
@@ -830,6 +981,9 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         timer.schedule(deadline: .now() + 20, repeating: 20, leeway: .seconds(2))
         timer.setEventHandler { [weak self] in
             guard let self, self.running else { return }
+            // The watcher follows the route to the Internet, which neither a new name for
+            // this Mac nor Tailscale connecting has to change.
+            self.networkChanged()
             self.probe()
             self.saveClients()
         }
@@ -1265,13 +1419,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
                 bonjour.stop()
                 advertise()
             case .repairDatabase:
-                if let store, store.quickCheck() {
-                    record(.success, "The database checked out fine; no repair was needed.")
-                } else {
-                    httpsServer?.stop(); httpsServer = nil
-                    recoverDatabase(reason: "repair requested")
-                    startServers()
-                }
+                repairDatabase()
             case .checkNetworkAccess:
                 // Done when the probe answers, not when it starts.
                 probe(then: completion)
@@ -1368,11 +1516,6 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         record(.info, "Changed the password for “\(username)”. Devices will ask for the new one.")
     }
 
-    public func setDisplayName(_ name: String, for username: String) throws {
-        guard let store = sync({ store }), let user = try store.user(named: username) else { throw AccountError.store(.notFound) }
-        try store.setDisplayName(name, for: user.id)
-    }
-
     public func deleteAccount(_ username: String) throws {
         guard let store = sync({ store }), let user = try store.user(named: username) else { throw AccountError.store(.notFound) }
         // Backed up first, as the dashboard promises; if that fails, nothing is deleted.
@@ -1385,22 +1528,44 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         record(.warning, "Deleted the account “\(username)”. A backup was taken first.")
     }
 
+    /// Shares a calendar or reminders list with another account, changes that account's
+    /// access, or (nil) stops sharing it.
+    public func setShare(of collectionID: Int64, with username: String, access: ShareAccess?) throws {
+        guard let store = sync({ store }) else { throw AccountError.notReady }
+        guard let user = try store.user(named: username), let collection = try store.collection(id: collectionID) else { throw StoreError.notFound }
+        guard try store.setShare(of: collectionID, with: user.id, access: access) else { return }
+        let name = collection.displayName.isEmpty ? collection.uri : collection.displayName
+        switch access {
+        case .edit?: record(.info, "Shared “\(name)” with “\(user.username)”, who can edit it.")
+        case .view?: record(.info, "Shared “\(name)” with “\(user.username)” for viewing only.")
+        case nil: record(.info, "Stopped sharing “\(name)” with “\(user.username)”.")
+        }
+    }
+
     private func summary(for user: User, in store: Store) -> AccountSummary {
         var collections: [CollectionSummary] = []
+        func summary(_ collection: DAVCollection, shares: [CollectionShare]) -> CollectionSummary {
+            CollectionSummary(id: collection.id, kind: collection.kind, displayName: collection.displayName,
+                              color: collection.color, components: collection.components,
+                              itemCount: store.resourceCount(collectionID: collection.id),
+                              shares: shares, membership: collection.membership)
+        }
         for kind in CollectionKind.allCases {
             for collection in (try? store.collections(ownerID: user.id, kind: kind)) ?? [] {
-                collections.append(CollectionSummary(id: collection.id, kind: kind, displayName: collection.displayName,
-                                                     color: collection.color, components: collection.components,
-                                                     itemCount: store.resourceCount(collectionID: collection.id)))
+                collections.append(summary(collection, shares: (try? store.shares(of: collection.id)) ?? []))
             }
         }
-        return AccountSummary(username: user.username, displayName: user.displayName, createdAt: user.createdAt, collections: collections)
+        return AccountSummary(username: user.username, displayName: user.displayName, createdAt: user.createdAt, collections: collections,
+                              sharedCollections: ((try? store.collections(sharedWith: user.id, kind: .calendar)) ?? []).map { summary($0, shares: []) })
     }
 
     // Devices
 
     private var deviceHostname: String {
-        if let preferred = configuration.preferredHostname, hostnameChoicesUnsafe.contains(preferred) { return preferred }
+        // A Tailscale address stays the answer while Tailscale is disconnected: a device set up
+        // with the .local name instead would only ever sync at home.
+        if let preferred = configuration.preferredHostname,
+           hostnameChoicesUnsafe.contains(preferred) || disconnectedTailscaleHost != nil { return preferred }
         // The .local name by default: it follows this Mac when the router hands it a new
         // IP address, which would otherwise stop every device from syncing.
         if !network.bonjourHostName.isEmpty { return network.bonjourHostName }
@@ -1450,15 +1615,13 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             // Staged next to the database first, so a failed copy leaves the live database
             // untouched instead of deleted (the next maintenance pass would otherwise open
             // an empty one in its place).
-            let staged = URL(fileURLWithPath: paths.database.path + ".restoring")
-            try? FileManager.default.removeItem(at: staged)
-            try FileManager.default.copyItem(at: record.url, to: staged)
+            try stage(record)
             // The current data is backed up first, as the dashboard promises; if that fails,
             // nothing is replaced.
             if store != nil {
                 performBackup(kind: "pre-restore")
                 if let lastBackupError {
-                    try? FileManager.default.removeItem(at: staged)
+                    try? FileManager.default.removeItem(at: paths.stagedDatabase)
                     throw SafetyBackupError(undone: "restored", reason: lastBackupError)
                 }
             }
@@ -1466,17 +1629,17 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             store?.checkpoint()
             store?.close()
             store = nil
-            for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: paths.database.path + suffix) }
-            do {
-                try FileManager.default.moveItem(at: staged, to: paths.database)
-            } catch {
+            // The old database's log must not be replayed into the new file.
+            BackupManager.removeSidecars(of: paths.database)
+            // One step, so there is never a moment without a database.
+            guard unsafe rename(paths.stagedDatabase.path, paths.database.path) == 0 else {
+                let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                try? FileManager.default.removeItem(at: paths.stagedDatabase)
                 openStore()
                 startServers()
                 throw error
             }
             openStore()
-            // Every device must sync afresh against the restored contents.
-            do { try store?.renewSyncEpoch() } catch { self.record(.error, "Couldn't reset sync state after restoring: \(error)") }
             startServers()
             dirty.withLock { $0 = false }
         }
@@ -1528,6 +1691,9 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         snapshot.clients = (sync { davHandler })?.clients.current.values.sorted { $0.lastSeen > $1.lastSeen } ?? []
         return snapshot
     }
+
+    /// The Network Name card's summary while the devices' Tailscale name can't work.
+    public static let tailscaleDisconnected = "Tailscale isn't connected"
 
     private func health() -> [ComponentHealth] {
         var items: [ComponentHealth] = []
@@ -1599,7 +1765,9 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         } else if network.primaryLANAddress == nil {
             // Always reported, so the dashboard's cards never shift as one comes and goes.
             items.append(.init(id: "access", title: "Network Access", symbol: "network.badge.shield.half.filled", state: .off,
-                               summary: "No local network", detail: "Checked again once this Mac is on a network."))
+                               summary: "No local network",
+                               detail: network.tailscaleAddress == nil ? "Checked again once this Mac is on a network."
+                                   : "This Mac is only on Tailscale, and this check covers the local network."))
         } else {
             items.append(.init(id: "access", title: "Network Access", symbol: "network.badge.shield.half.filled", state: .working,
                                summary: "Waiting for the server…", detail: nil))
@@ -1610,7 +1778,15 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         // Network name
         let name = deviceHostname
         let lan = network.primaryLANAddress
-        if let lost = lostDeviceAddress, let lan {
+        if let host = disconnectedTailscaleHost {
+            items.append(.init(id: "network", title: "Network Name", symbol: "network", state: .error,
+                               summary: Self.tailscaleDisconnected,
+                               detail: "Devices use \(host), so they can't sync until Tailscale is connected on this Mac."))
+        } else if let lost = lostTailscaleAddress, let current = network.tailscaleAddress {
+            items.append(.init(id: "network", title: "Network Name", symbol: "network", state: .error,
+                               summary: "Tailscale address changed to \(current)",
+                               detail: "Devices use \(lost), so they can't sync. Select the new address under “Server identity” in Settings, then set up each device again."))
+        } else if let lost = lostDeviceAddress, let lan {
             // Every device was set up with an address this Mac no longer has.
             items.append(.init(id: "network", title: "Network Name", symbol: "network", state: .error,
                                summary: "IP address changed to \(lan)",
@@ -1626,6 +1802,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
                                state: lan == nil && network.tailscaleAddress == nil ? .warning : .ok,
                                summary: name,
                                detail: lan.map { "This Mac is at \($0) on the local network\(network.tailscaleAddress.map { " and \($0) on Tailscale" } ?? "")." }
+                                   ?? network.tailscaleAddress.map { "This Mac is at \($0) on Tailscale, with no local network connection." }
                                    ?? "No local network connection. Devices can't sync with CalShare until this Mac reconnects to the network."))
         }
 

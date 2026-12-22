@@ -350,8 +350,4 @@ public struct CertificateStore: Sendable {
         try JSONEncoder().encode(record).write(to: url, options: [.atomic])
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
-
-    public func remove(_ name: String) {
-        try? FileManager.default.removeItem(at: directory.appendingPathComponent("\(name).json"))
-    }
 }

@@ -249,7 +249,7 @@ struct OtherMacCard: View {
 
     var body: some View {
         SetupCard("Another Mac", symbol: "desktopcomputer", steps: [
-            "Connect the device to the same network as this Mac.",
+            PhoneSteps.connect(to: model.snapshot.deviceHostname) ?? "Connect the device to the same network as this Mac.",
             "Open Terminal, paste the command below, press Return, and enter that Mac's login password when macOS asks to change its certificate trust settings.",
             "Open Safari and navigate to the address below. If prompted, click “Allow” to download the profile.",
             "Open System Settings › General › Device Management and double-click “CalShare — \(username)”.",
@@ -293,13 +293,14 @@ enum TrustCommand {
 }
 
 struct PhoneCard: View {
+    @Environment(AppModel.self) private var model
     let username: String
     /// Shown at the end of the title row (the setup assistant's sync indicator).
     var status: DeviceWaitIndicator?
     @State private var code: EnrollmentCode?
 
     var body: some View {
-        SetupCard("iPhone or iPad", symbol: "iphone", steps: PhoneSteps.steps(username: username),
+        SetupCard("iPhone or iPad", symbol: "iphone", steps: PhoneSteps.steps(username: username, hostname: model.snapshot.deviceHostname),
                   status: status.map { AnyView($0) }) {
             GroupedTable {
                 // The code's space is reserved; the code appears in it when it's ready.
@@ -320,9 +321,15 @@ struct PhoneCard: View {
 }
 
 enum PhoneSteps {
-    static func steps(username: String) -> [String] {
+    /// The first step for devices that reach this Mac through Tailscale, which being on its
+    /// network isn't enough for; nil for any other name.
+    static func connect(to hostname: String) -> String? {
+        NetworkSnapshot.isTailscaleHost(hostname) ? "Install Tailscale on the device, sign in to the same Tailscale network as this Mac, and leave it connected." : nil
+    }
+
+    static func steps(username: String, hostname: String) -> [String] {
         [
-            "Connect the device to the same local network as this Mac.",
+            connect(to: hostname) ?? "Connect the device to the same local network as this Mac.",
             "Point the Camera at the code below, tap the link, then tap “Allow” to download the profile, or open the address manually instead.",
             "Open Settings, tap “Profile Downloaded” near the top, then “Install”. Enter the password for the CalShare account “\(username)” each time it's requested; don't leave it blank.",
             "In Settings › General › About › Certificate Trust Settings, turn on “CalShare Local Authority”.",
@@ -367,7 +374,7 @@ struct BlockedConnectionsCard: View {
         let http = model.snapshot.httpPort ?? model.snapshot.configuration.httpPort
         Card {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                StatusBadge(.error, diameter: 20)
+                SymbolBadge(.error, diameter: 20)
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Other Devices Can't Reach CalShare").font(.headline)
                     Text("Something on this Mac refuses incoming connections to CalShare, almost always a firewall. Until that's fixed, other devices can't sync, and setup profiles fail to install.")

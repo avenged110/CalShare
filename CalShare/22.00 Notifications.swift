@@ -114,6 +114,8 @@ final class ProblemNotifier: NSObject, UNUserNotificationCenterDelegate, Loggabl
             ("Devices May Be Missing Data", "Large transfers from CalShare aren't arriving intact, so devices may not have everything.")
         case "delivery":
             ("Problem Noticed", "CalShare noticed a problem that may keep a device from getting everything. The Overview has details.")
+        case "network" where item.summary == Supervisor.tailscaleDisconnected:
+            ("Tailscale Isn't Connected", "Devices can't sync with CalShare until Tailscale is connected on this Mac.")
         case "network" where item.state == .error:
             ("This Mac's IP Address Changed", "Devices can't sync with CalShare until they can reach it again. CalShare's Overview shows how to fix it.")
         case "network":

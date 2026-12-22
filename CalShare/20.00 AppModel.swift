@@ -433,7 +433,7 @@ final class AppModel: Loggable {
             UserDefaults.standard.removePersistentDomain(forName: bundleID)
             UserDefaults.standard.synchronize()
         }
-        NSApp.terminate(nil)
+        NSApp.terminatePastSheets()
     }
     #endif
 

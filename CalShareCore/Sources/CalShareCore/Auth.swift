@@ -73,11 +73,15 @@ public struct BasicCredentials: Sendable, Equatable {
     }
 }
 
-public final class Authenticator: @unchecked Sendable {
+public final class Authenticator: @unchecked Sendable, Loggable {
+    public static let logTag = "[Sign-In]"
+
     public enum Outcome: Sendable, Equatable {
         case success(User)
         case failure
         case lockedOut(retryAfter: TimeInterval)
+        /// The accounts couldn't be read, so nothing is known about the credentials.
+        case unavailable
     }
 
     private struct Attempts { var failures: Int; var windowStart: Date; var lockedUntil: Date?; var lockouts: Int }
@@ -114,16 +118,20 @@ public final class Authenticator: @unchecked Sendable {
         }
         guard let credentials, !credentials.username.isEmpty else { return .failure }
         let username = credentials.username.lowercased()
+        let user: User?
+        do { user = try store.user(named: username) } catch {
+            log("Couldn't read the accounts: \(error)", level: .warning)
+            return .unavailable
+        }
 
         // Cached verification: keyed by an HMAC of the credentials, so plaintext never sits
         // in memory longer than the request, and invalidated when the stored hash changes.
         let key = Data(HMAC<SHA256>.authenticationCode(for: Data("\(username):\(credentials.password)".utf8), using: cacheKey))
         if let entry = state.withLock({ $0.cache[key] }), entry.expires > now,
-           let user = try? store.user(named: username), user.id == entry.userID, user.passwordHash == entry.passwordHash {
+           let user, user.id == entry.userID, user.passwordHash == entry.passwordHash {
             return .success(user)
         }
 
-        let user = try? store.user(named: username)
         // An unknown account costs the same PBKDF2 run as a wrong password, so response
         // times don't tell which account names exist.
         if PasswordHasher.verify(credentials.password, against: user?.passwordHash ?? Self.decoyHash), let user {

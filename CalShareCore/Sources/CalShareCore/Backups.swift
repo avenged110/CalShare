@@ -14,7 +14,7 @@ public struct BackupRecord: Sendable, Equatable, Identifiable, Hashable {
     public var url: URL
     public var date: Date
     public var size: Int64
-    public var kind: String   // "auto", "manual", "pre-restore", "pre-repair"
+    public var kind: String   // "auto", "manual", "pre-restore", "pre-delete"
 }
 
 public final class BackupManager: @unchecked Sendable, Loggable {

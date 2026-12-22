@@ -60,7 +60,7 @@ struct StatusHero: View {
         Card {
             HStack(alignment: .center, spacing: 16) {
                 // One badge throughout, so every change is a change of its glyph.
-                StatusBadge(glyph: revealed ? state.glyph : "gear", color: revealed ? state.color : .gray, diameter: 44)
+                SymbolBadge(systemName: revealed ? state.glyph : "gear", color: revealed ? state.color : .gray, diameter: 44)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(revealed ? OverallStatus.title(for: state) : OverallStatus.configuring)
                         .font(.title2.weight(.semibold))
@@ -155,9 +155,9 @@ struct HealthCard: View {
                     .font(.headline)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                StatusBadge(glyph: revealed ? item.state.glyph : "poweroff",
-                            color: revealed ? item.state.color : .gray,
-                            diameter: Self.badgeDiameter, glyphSize: Self.badgeGlyphSize)
+                SymbolBadge(systemName: revealed ? item.state.glyph : "poweroff",
+                             color: revealed ? item.state.color : .gray,
+                             diameter: Self.badgeDiameter, glyphSize: Self.badgeGlyphSize)
                     .help(revealed ? item.state.rawValue.capitalized : "Awaiting Setup")
             }
         } content: {
@@ -222,7 +222,7 @@ struct EventRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            StatusBadge(glyph: glyph, color: color)
+            SymbolBadge(systemName: glyph, color: color)
             Text(event.message)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)

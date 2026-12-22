@@ -10,7 +10,6 @@ import Foundation
 public struct ContactInfo: Sendable, Equatable {
     public var uid: String
     public var formattedName: String
-    public var isGroup: Bool
 }
 
 public enum ContactValidationError: Error, Equatable, CustomStringConvertible {
@@ -43,8 +42,7 @@ public enum VCard {
         guard card.property("VERSION") != nil else { throw .missingVersion }
         let uid = card.property("UID")?.value.trimmingCharacters(in: .whitespaces)
         let name = card.property("FN").map { ContentLineParser.unescapeText($0.value) } ?? ""
-        let kind = (card.property("KIND") ?? card.property("X-ADDRESSBOOKSERVER-KIND"))?.value.lowercased()
-        return ContactInfo(uid: (uid?.isEmpty == false ? uid! : fallbackUID), formattedName: name, isGroup: kind == "group")
+        return ContactInfo(uid: (uid?.isEmpty == false ? uid! : fallbackUID), formattedName: name)
     }
 
     public enum MatchType: String, Sendable { case equals, contains, startsWith = "starts-with", endsWith = "ends-with" }
@@ -64,12 +62,7 @@ public enum VCard {
     /// Concatenates cards for a .vcf export.
     public static func merge(_ cards: [Data]) -> String {
         cards.compactMap { String(data: $0, encoding: .utf8) }
-            .map { $0.hasSuffix("\n") ? $0 : $0 + "\r\n" }
+            .map { $0.utf8.last == UInt8(ascii: "\n") ? $0 : $0 + "\r\n" }
             .joined()
-    }
-
-    /// Splits an imported .vcf file into its cards.
-    public static func split(_ text: String) -> [ContentComponent] {
-        (try? ContentLineParser.parse(text))?.filter { $0.name == "VCARD" } ?? []
     }
 }
