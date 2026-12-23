@@ -380,8 +380,10 @@ final class AppModel: Loggable {
     }
 
     func openDashboard() {
-        DockPresence.showInDock()
-        NSApp.activate()
+        DockPresence.bringForward { [self] in showDashboardWindow() }
+    }
+
+    private func showDashboardWindow() {
         if let window = NSApp.windows.first(where: { $0.identifier?.rawValue.contains(WindowID.dashboard) == true }) {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)

@@ -884,13 +884,14 @@ public final class Supervisor: @unchecked Sendable, Loggable {
     /// bring many at once, so they share a check; maintenance follows up on what's left.
     private func storageErrorObserved() {
         if Self.isWithin(15, lastStorageCheck) { return }
-        checkStorage(reason: "integrity check failed while serving")
+        checkStorage(reason: "integrity check failed while serving", trigger: "a storage error while serving")
     }
 
-    private func checkStorage(reason: String, thoroughly: Bool = false) {
+    /// `reason` is what a failed check is put down to; `trigger`, for the log, is why it runs at all.
+    private func checkStorage(reason: String, trigger: String? = nil, thoroughly: Bool = false) {
         guard let store, running else { return }
         lastStorageCheck = Date()
-        log("Checking the database\(thoroughly ? " thoroughly" : ""): \(reason)")
+        log("Checking the database\(thoroughly ? " thoroughly" : ""): \(trigger ?? reason)")
         // Deleted, moved, or replaced: whatever is there now, or a backup, takes over.
         guard store.isInPlace else {
             recordOnce("moved", .warning, "The database file was moved or replaced while in use; opening it again.")
@@ -936,7 +937,8 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         let unreadable = (try? store.users()) == nil
         guard daily || unreadable || !store.isInPlace || databaseHealth.0 == .error else { return }
         if daily { lastFullCheck = Date() }
-        checkStorage(reason: "integrity check failed", thoroughly: daily)
+        let trigger = unreadable ? "it couldn't be read" : !store.isInPlace ? "its file was replaced" : daily ? "daily check" : "it had a problem"
+        checkStorage(reason: "integrity check failed", trigger: trigger, thoroughly: daily)
     }
 
     /// Warns before the disk fills up, while there's still time to do something about it.

@@ -183,7 +183,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, Loggable {
 /// (becoming an accessory app) while the dashboard is closed, and comes back as a regular
 /// app whenever the dashboard is shown, from wherever it's opened.
 @MainActor
-enum DockPresence {
+enum DockPresence: Loggable {
+    static let logTag = "[Dock]"
+
     private static var observers: [any NSObjectProtocol] = []
 
     static var dashboard: NSWindow? { NSApp.windows.first(where: isDashboard) }
@@ -204,7 +206,7 @@ enum DockPresence {
             }
         })
         // A backstop for any way of showing the window that doesn't go through
-        // `showInDock()` first.
+        // `bringForward(showing:)` first.
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.didChangeOcclusionStateNotification] {
             observers.append(center.addObserver(forName: name, object: nil, queue: nil) { note in
                 let window = note.object as? NSWindow
@@ -221,9 +223,31 @@ enum DockPresence {
         setPolicy(.accessory)
     }
 
-    /// Before the dashboard is shown, so it opens with the Dock icon and menus in place.
-    static func showInDock() {
+    /// Puts CalShare in the Dock, brings it to the front, and then shows the dashboard with `show`.
+    ///
+    /// macOS finishes making an accessory app a regular one on its own time. An app activated
+    /// before then gets its Dock icon but can be left with a blank menu bar until the user has
+    /// switched apps, sometimes more than once. So the rest waits a moment, too short to notice;
+    /// an app that is already regular doesn't wait.
+    static func bringForward(showing show: @escaping @MainActor () -> Void) {
+        guard NSApp.activationPolicy() != .regular else {
+            NSApp.activate()
+            return show()
+        }
+        let wasActive = NSApp.isActive
         setPolicy(.regular)
+        Task {
+            try? await Task.sleep(for: .milliseconds(100))
+            NSApp.activate()
+            show()
+            try? await Task.sleep(for: .milliseconds(300))
+            // macOS can turn down a request that no longer looks like the click's own.
+            let turnedDown = !NSApp.isActive
+            if turnedDown { NSApp.activate(ignoringOtherApps: true) }
+            try? await Task.sleep(for: .milliseconds(300))
+            log("Dashboard opened from the menu bar: \(wasActive ? "already active" : turnedDown ? "activated on the second try" : "activated"); "
+                + "active: \(NSApp.isActive), owns the menu bar: \(NSRunningApplication.current.ownsMenuBar), menus: \(NSApp.mainMenu?.items.count ?? 0)")
+        }
     }
 
     /// Matches the policy to the setting and the dashboard: at launch, and when the
@@ -234,7 +258,8 @@ enum DockPresence {
 
     private static func setPolicy(_ policy: NSApplication.ActivationPolicy) {
         guard NSApp.activationPolicy() != policy else { return }
-        NSApp.setActivationPolicy(policy)
+        let changed = NSApp.setActivationPolicy(policy)
+        log("\(policy == .regular ? "Entering" : "Leaving") the Dock\(changed ? "" : " was refused")", level: changed ? .info : .warning)
     }
 }
 
