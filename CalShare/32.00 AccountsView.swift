@@ -18,8 +18,10 @@ struct AccountsView: View {
             if model.snapshot.accounts.isEmpty {
                 Card {
                     Text("No Accounts Yet").font(.headline)
+                        .cardPlaceholder()
                     Text("Create an account to start syncing. You'll use its name and password when setting up CalShare on each device.")
                         .foregroundStyle(.secondary)
+                        .cardPlaceholder()
                 }
             }
             ForEach(model.snapshot.accounts) { account in

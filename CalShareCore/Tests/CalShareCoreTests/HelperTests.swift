@@ -182,7 +182,9 @@ import Testing
         let pair = Pair(at: base)
         defer { pair.end() }
         pair.service.showOverview()
-        #expect(try await pair.client.hello().opensOverview)
+        let hello = try await pair.client.hello()
+        #expect(hello.opensOverview)
+        #expect(hello.startedAt.map { $0 <= Date() } == true)
         #expect(try await !pair.client.hello().opensOverview)
         pair.service.showOverview()
         for _ in 0..<50 where pair.overviews.current == 0 { try await Task.sleep(for: .milliseconds(20)) }

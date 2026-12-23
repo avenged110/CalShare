@@ -64,6 +64,8 @@ public struct HelperHello: Codable, Sendable, Equatable {
     public var path: String?
     /// What the app said about debug logging since the helper started; nil when it has yet to.
     public var debugLogging: Bool?
+    /// Since when it has been running.
+    public var startedAt: Date?
 }
 
 public enum HelperRequest: Codable, Sendable {
@@ -134,7 +136,7 @@ public enum HelperError: Error, CustomStringConvertible, Equatable {
     public var description: String {
         switch self {
         case .refused(let reason): reason
-        case .unreachable: "CalShare Helper isn't running. Check CalShare's Overview, then try again."
+        case .unreachable: "CalShare Helper isn't running. Check CalShare's Dashboard, then try again."
         case .interrupted: "CalShare Helper stopped before confirming this. Check whether it was done before trying again."
         case .timedOut: "CalShare Helper didn't answer in time. Check whether this was done before trying again."
         case .untrusted: "The CalShare Helper that's running belongs to another copy of CalShare. Quit CalShare, then open it again."

@@ -19,7 +19,7 @@ struct BackupsView: View {
     }
 
     private var page: some View {
-        HeaderedPage("CalShare backs up automatically every hour when there are changes, and verifies each backup after writing it. Verify Data reads everything the way a device does and checks it against what's stored. Exporting writes every calendar and reminders list as an .ics file and every address book as a .vcf file.") {
+        HeaderedPage("Backups are created and verified automatically every hour when there are changes. Verifying reads everything as a client does and checks it against what's stored. Exporting produces .ics and .vcf files.") {
             HStack {
                 Button(SharedText.backUpNow) { model.perform(.backupNow) }
                     .buttonStyle(.borderedProminent)
@@ -38,6 +38,7 @@ struct BackupsView: View {
                 if model.snapshot.backups.isEmpty {
                     Text("No backups yet. The first one is taken once there's an account.")
                         .foregroundStyle(.secondary)
+                        .cardPlaceholder()
                 } else {
                     // Fixed column widths, with Type taking whatever is left: no row's
                     // content can widen a column and shift the rest of the table.

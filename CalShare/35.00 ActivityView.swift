@@ -29,24 +29,24 @@ struct ActivityView: View {
             switch tab {
             case .events:
                 if model.snapshot.events.isEmpty {
-                    ContentUnavailableView("No Events Yet", systemImage: "list.bullet")
+                    PagePlaceholder("No Events Yet", symbol: "list.bullet")
                 } else {
-                    // The lists read the model inside the scroll view, as on the Overview
+                    // The lists read the model inside the scroll view, as on the Dashboard
                     // (see OverviewView), so a new event isn't a whole new page.
-                    PageScrollView {
+                    ColumnScrollView {
                         EventList()
                             .padding(24)
                     }
                 }
             case .requests:
                 if model.snapshot.requests.isEmpty {
-                    ContentUnavailableView("No Requests Yet", systemImage: "arrow.left.arrow.right",
-                                           description: Text("Requests from Calendar, Reminders, and Contacts appear here."))
+                    PagePlaceholder("No Requests Yet", symbol: "arrow.left.arrow.right",
+                                    detail: "Requests from Calendar, Reminders, and Contacts appear here.")
                 } else if !model.snapshot.requests.contains(where: { RequestList.shows($0, hiding: hiddenMethods) }) {
-                    ContentUnavailableView("No Matching Requests", systemImage: "line.3.horizontal.decrease.circle",
-                                           description: Text("Every request so far uses a method the filter hides."))
+                    PagePlaceholder("No Matching Requests", symbol: "line.3.horizontal.decrease.circle",
+                                    detail: "Every request so far uses a method the filter hides.")
                 } else {
-                    PageScrollView {
+                    ColumnScrollView {
                         RequestList(hiddenMethods: hiddenMethods)
                             .padding(24)
                     }
@@ -88,11 +88,11 @@ private struct RequestList: View {
             ForEach(requests) { entry in
                 row(time: Text(entry.date, format: .dateTime.hour().minute().second()),
                     method: Text(entry.method).monospaced(),
-                    path: Text(entry.path).help(entry.path),
+                    path: TruncatingText(entry.path, mode: .middle),
                     status: Text("\(entry.status)").monospaced()
                         .foregroundStyle(entry.status >= 500 ? .red : entry.status >= 400 && entry.status != 401 && entry.status != 404 ? .orange : .primary),
                     account: Text(entry.username ?? "—"),
-                    client: Text(entry.client.isEmpty ? entry.remoteAddress : "\(entry.remoteAddress) (\(entry.client))").help(entry.client),
+                    client: TruncatingText(entry.client.isEmpty ? entry.remoteAddress : "\(entry.remoteAddress) (\(entry.client))"),
                     milliseconds: Text("\(entry.milliseconds)").monospacedDigit())
             }
         }
@@ -104,11 +104,30 @@ private struct RequestList: View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             time.frame(width: 70, alignment: .leading)
             method.frame(width: 80, alignment: .leading)
-            path.lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
+            path.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
             status.frame(width: 44, alignment: .leading)
             account.lineLimit(1).frame(width: 80, alignment: .leading)
-            client.lineLimit(1).truncationMode(.tail).frame(width: 150, alignment: .leading)
+            client.lineLimit(1).frame(width: 150, alignment: .leading)
             milliseconds.frame(width: 36, alignment: .trailing)
+        }
+    }
+}
+
+/// A line of text that shows all of itself in a tooltip while it's cut short.
+private struct TruncatingText: View {
+    let text: String
+    let mode: Text.TruncationMode
+
+    init(_ text: String, mode: Text.TruncationMode = .tail) {
+        self.text = text
+        self.mode = mode
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(text)
+            // `.toolTip`, as `.help` stops working inside a scroll view (see UtilityKit).
+            Text(text).truncationMode(mode).toolTip(text)
         }
     }
 }

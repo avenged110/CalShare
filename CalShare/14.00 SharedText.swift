@@ -15,9 +15,6 @@ enum SharedText {
     static let awakeNote = "Devices can only sync with the server while this Mac is awake. Closing a MacBook's lid or choosing Sleep can still put it to sleep."
     static let loginNote = "Your devices sync whether or not CalShare is open."
 
-    static let runHelper = "Run CalShare Helper"
-    static let helperNote = "This is the server your devices sync with. It starts when you log in and runs whether or not CalShare is open."
-
     // Menus, the menu bar item and pages.
     static let setUpDevice = "Set Up a Device…"
     static let backUpNow = "Back Up Now"

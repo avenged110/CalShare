@@ -91,7 +91,9 @@ private struct PageSwitcher: View {
             case .settings: SettingsView().id(SidebarItem.settings)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // The pages fill the window, so the line under a page's header spans it; their content
+        // keeps one width and stays centered (see `pageColumn`).
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         // Film Tracker's strong form (GalleryView): no animations of any kind on the detail
         // column's content, which AppKit moves and resizes as the sidebar is shown or
         // hidden. SwiftUI's own transaction otherwise animates the pages against it.

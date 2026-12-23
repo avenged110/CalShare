@@ -21,7 +21,6 @@ private struct OverviewContent: View {
         let snapshot = model.snapshot
         Group {
             StatusHero(snapshot: snapshot, loaded: model.hasLoaded)
-            if let problem = model.helperProblem { HelperCard(problem: problem) }
 
             HStack(spacing: 12) {
                 StatTile(value: snapshot.statistics.events, label: "Events", symbol: "calendar")
@@ -93,31 +92,6 @@ struct StatusHero: View {
     }
 }
 
-/// Shown only while CalShare Helper needs attention, since everything else depends on it.
-struct HelperCard: View {
-    @Environment(AppModel.self) private var model
-    let problem: HelperProblem
-
-    var body: some View {
-        Card {
-            HStack(alignment: .center, spacing: 12) {
-                SymbolBadge(problem.state)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("CalShare Helper: \(problem.summary)").font(.headline)
-                    Text(problem.detail)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 12)
-                if let action = problem.action, let title = problem.actionTitle {
-                    Button(title) { model.resolveHelperProblem(action) }
-                        .buttonStyle(.borderedProminent)
-                }
-            }
-        }
-    }
-}
-
 struct StatTile: View {
     let value: Int
     let label: String
@@ -143,10 +117,12 @@ struct StatTile: View {
 /// Every component's card, laid out from the first frame: the cards are placeholders until
 /// the first report arrives, and are never added, removed or reordered after that.
 struct ComponentGrid: View {
+    @Environment(AppModel.self) private var model
     let health: [ComponentHealth]
 
     var body: some View {
-        let items = ComponentHealth.placeholders.map { slot in health.first { $0.id == slot.id } ?? slot }
+        // The helper first: every other component runs in it.
+        let items = [model.helperHealth] + ComponentHealth.placeholders.map { slot in health.first { $0.id == slot.id } ?? slot }
         let rows = stride(from: 0, to: items.count, by: 2).map { Array(items[$0..<min($0 + 2, items.count)]) }
         VStack(spacing: 12) {
             ForEach(rows, id: \.first?.id) { row in
@@ -170,12 +146,14 @@ struct HealthCard: View {
     static let height: CGFloat = 180
 
     var body: some View {
-        // Until setup reaches its server check, nothing here is reported as running.
-        let revealed = model.statusRevealed
+        // Until setup reaches its server check, nothing here is reported as running. A helper
+        // with a problem always says so: setup can't get anywhere without it.
+        let helperProblem = item.id == "helper" ? model.helperProblem : nil
+        let revealed = model.statusRevealed || helperProblem != nil
         let summary = revealed ? item.summary : "Awaiting setup"
         let detail = revealed ? item.detail ?? "" : ""
-        let fix = revealed && item.fix != nil && item.fixTitle != nil ? item : nil
-        Card(height: Self.height, headerBottomPadding: 10) {
+        let button = revealed ? CardButton(item, helperProblem) : nil
+        Card(height: Self.height, headerBottomPadding: 10, contentPadding: Self.contentPadding, spacing: 6) {
             HStack(spacing: 8) {
                 GlyphLabel(item.title, symbol: item.symbol)
                     .font(.headline)
@@ -197,40 +175,52 @@ struct HealthCard: View {
                 Text($0)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(3, reservesSpace: true)
+                    .lineLimit(4, reservesSpace: true)
                     .fixedSize(horizontal: false, vertical: true)
                     .help($0)
             }
         }
         .overlay(alignment: .bottomLeading) {
-            Crossfade(FixKey(fix), alignment: .bottomLeading) { key in
-                if let item = key.item, let fix = item.fix, let title = item.fixTitle {
-                    FixButton(title: title, fix: fix, prominent: item.state >= HealthState.warning)
+            Crossfade(button, alignment: .bottomLeading) { button in
+                switch button?.action {
+                case .fix(let fix)?:
+                    FixButton(title: button?.title ?? "", fix: fix, prominent: button?.urgent == true)
+                case .helper(let action)?:
+                    Button(button?.title ?? "") { model.resolveHelperProblem(action) }
+                        .controlSize(.small)
+                        .buttonStyle(.borderedProminent)
+                case nil: EmptyView()
                 }
             }
-            .padding(16)
+            .padding(.horizontal, 16)
+            .padding(.bottom, Self.contentPadding)
         }
     }
 
+    /// Above the summary and below the button: what lets four lines of detail clear the button.
+    private static let contentPadding: CGFloat = 12
     private static let badgeDiameter: CGFloat = 16
     /// Just under the usual 9.14pt: symbols are drawn on the pixel grid, and at 9.14pt the
     /// dashed circle lands a fifth of a point right of and below center. Measured at 2x,
     /// 8.75pt centers it, and the poweroff, xmark, and minus as well or better.
     private static let badgeGlyphSize: CGFloat = 8.75
 
-    /// What the fix button shows; it crossfades only when one of these changes.
-    private struct FixKey: Hashable {
-        let item: ComponentHealth?
-        init(_ item: ComponentHealth?) { self.item = item }
-        static func == (a: FixKey, b: FixKey) -> Bool {
-            a.item?.fix == b.item?.fix && a.item?.fixTitle == b.item?.fixTitle && a.urgent == b.urgent
+    /// What the card's button shows and does; it crossfades only when one of these changes.
+    private struct CardButton: Hashable {
+        enum Action: Hashable { case fix(FixAction), helper(HelperProblem.Action) }
+        let action: Action
+        let title: String
+        let urgent: Bool
+
+        /// Nil when there's nothing to do.
+        init?(_ item: ComponentHealth, _ problem: HelperProblem?) {
+            if let action = problem?.action, let title = problem?.actionTitle {
+                (self.action, self.title) = (.helper(action), title)
+            } else if let fix = item.fix, let title = item.fixTitle {
+                (action, self.title) = (.fix(fix), title)
+            } else { return nil }
+            urgent = item.state >= HealthState.warning
         }
-        func hash(into hasher: inout Hasher) {
-            hasher.combine(item?.fix)
-            hasher.combine(item?.fixTitle)
-            hasher.combine(urgent)
-        }
-        private var urgent: Bool { (item?.state ?? .ok) >= HealthState.warning }
     }
 }
 

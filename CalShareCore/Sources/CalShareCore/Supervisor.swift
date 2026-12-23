@@ -80,12 +80,11 @@ public struct ComponentHealth: Sendable, Codable, Identifiable, Equatable {
     /// report: the dashboard lays these out at once and fills them in as reports arrive.
     public static let placeholders: [ComponentHealth] = [
         ("server", "Calendar & Contacts Server", "server.rack"),
-        ("setup", "Device Setup Service", "qrcode"),
+        ("setup", "Device Setup & Discovery", "qrcode"),
         ("certificate", "Secure Connection", "lock.shield"),
         ("access", "Network Access", "network.badge.shield.half.filled"),
         ("delivery", "Sync Reliability", "arrow.down.circle.dotted"),
         ("network", "Network Name", "network"),
-        ("bonjour", "Bonjour Discovery", "dot.radiowaves.left.and.right"),
         ("database", "Database", "cylinder.split.1x2"),
         ("backups", "Backups", "clock.arrow.circlepath"),
         ("accounts", "Accounts & Sign-In", "person.2"),
@@ -2180,18 +2179,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
                                fix: failing ? .useNextFreePort : nil, fixTitle: failing ? "Use Another Port" : nil))
         }
 
-        // Setup listener
-        switch httpServer?.state.current {
-        case .ready(let port)?:
-            items.append(.init(id: "setup", title: "Device Setup Service", symbol: "qrcode", state: .ok,
-                               summary: "Ready on port \(port)", detail: "Serves setup profiles, CalShare's certificate, and discovery redirects only — never calendar data."))
-        default:
-            let failing = restartAttempts["http", default: 0] > 0
-            items.append(.init(id: "setup", title: "Device Setup Service", symbol: "qrcode", state: failing ? .warning : .working,
-                               summary: failing ? "Port \(configuration.httpPort) is unavailable" : "Starting…",
-                               detail: failing ? "Devices can still be set up with “Add to This Mac” or manual settings." : nil,
-                               fix: failing ? .useNextFreePort : nil, fixTitle: failing ? "Use Another Port" : nil))
-        }
+        items.append(setupHealth())
 
         // Certificate. Once this Mac syncs with CalShare, it must trust the authority too,
         // or Calendar and Contacts refuse every connection.
@@ -2268,19 +2256,6 @@ public final class Supervisor: @unchecked Sendable, Loggable {
                                    ?? "No local network connection. Other devices can't sync with CalShare until this Mac reconnects to the network."))
         }
 
-        // Bonjour
-        if !options.advertiseBonjour || !configuration.bonjourEnabled {
-            items.append(.init(id: "bonjour", title: "Bonjour Discovery", symbol: "dot.radiowaves.left.and.right", state: .off,
-                               summary: "Off", detail: "Devices are set up with the profile or manual settings instead."))
-        } else {
-            let status = bonjour.status.current
-            items.append(.init(id: "bonjour", title: "Bonjour Discovery", symbol: "dot.radiowaves.left.and.right",
-                               state: status.error != nil ? .warning : (status.registered >= 2 ? .ok : .working),
-                               summary: status.error ?? (status.registered >= 2 ? "Advertising as “\(configuration.serverName)”" : "Registering…"),
-                               detail: "Announces the CalDAV and CardDAV services on the local network.",
-                               fix: status.error != nil ? .restartBonjour : nil, fixTitle: "Retry"))
-        }
-
         // Database
         if diskIsLow, databaseHealth.0 == .ok {
             items.append(.init(id: "database", title: "Database", symbol: "cylinder.split.1x2", state: .warning, summary: Self.diskAlmostFull,
@@ -2321,6 +2296,33 @@ public final class Supervisor: @unchecked Sendable, Loggable {
                            detail: lockedOut.isEmpty ? "Passwords are stored as salted PBKDF2 hashes. Repeated failed sign-ins are blocked." : lockedOut.joined(separator: ", "),
                            fix: lockedOut.isEmpty ? nil : .clearLockouts, fixTitle: "Unblock"))
         return items
+    }
+
+    /// The Device Setup & Discovery card: the setup service and the Bonjour announcement, which
+    /// only devices being set up need. Those already set up sync without either.
+    private func setupHealth() -> ComponentHealth {
+        func card(_ state: HealthState, _ summary: String, _ detail: String?, _ fix: FixAction? = nil, _ fixTitle: String? = nil) -> ComponentHealth {
+            .init(id: "setup", title: "Device Setup & Discovery", symbol: "qrcode", state: state,
+                  summary: summary, detail: detail, fix: fix, fixTitle: fixTitle)
+        }
+        let announces = options.advertiseBonjour && configuration.bonjourEnabled
+        let announcement = bonjour.status.current
+        let problem = announces ? announcement.error : nil
+        guard case .ready(let port)? = httpServer?.state.current else {
+            guard restartAttempts["http", default: 0] > 0 else { return card(.working, "Starting…", nil) }
+            return card(.warning, "Port \(configuration.httpPort) is unavailable",
+                        "Devices can still be set up with “Add to This Mac” or manual settings." + (problem.map { " Bonjour isn't working either: \($0)" } ?? ""),
+                        .useNextFreePort, "Use Another Port")
+        }
+        if let problem {
+            return card(.warning, problem,
+                        "Applications that search the network for a server won't find CalShare. Devices can still be set up, and those already set up keep syncing.",
+                        .restartBonjour, "Retry")
+        }
+        let serves = "Serves only setup profiles, CalShare's certificate, and discovery redirects, never calendar data."
+        guard announces else { return card(.ok, "Ready on port \(port)", serves + " Bonjour is off.") }
+        guard announcement.registered >= 2 else { return card(.working, "Announcing with Bonjour…", serves) }
+        return card(.ok, "Ready on port \(port)", serves + " Announced with Bonjour as “\(configuration.serverName)”.")
     }
 
     /// The Sync Reliability card: whether what the server sends reaches devices whole, and

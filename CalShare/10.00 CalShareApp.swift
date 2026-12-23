@@ -247,6 +247,7 @@ enum DockPresence {
 /// SwiftUI builds the button itself, so it is reached through its toolbar item as the item
 /// is added, by SwiftUI's identifier for it. Should that identifier ever change, the
 /// button simply keeps its focus ring again.
+@MainActor
 final class SidebarToggleFocus: NSObject {
     private static let identifier = NSToolbarItem.Identifier("com.apple.SwiftUI.navigationSplitView.toggleSidebar")
     private static var shared: SidebarToggleFocus?
@@ -288,6 +289,7 @@ final class SidebarToggleFocus: NSObject {
 /// this does is put the window back where it was saved (see `configure`).
 struct MainWindowConfigurator: NSViewRepresentable {
     /// Holds the observations for as long as the window is on screen.
+    @MainActor
     final class Coordinator {
         var styleMaskObservation: NSKeyValueObservation?
         var toolbarObservation: (any NSObjectProtocol)?

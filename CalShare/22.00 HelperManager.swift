@@ -36,6 +36,8 @@ final class HelperManager: Loggable {
     private(set) var state = State.starting
     /// Since when the server hasn't been responding, if it isn't.
     private(set) var stalledSince: Date?
+    /// Since when the helper has been running, as it said when it last connected.
+    private(set) var runningSince: Date?
     @ObservationIgnored let connection: HelperConnection
     /// Called when the helper took over an older version's data, or left some aside.
     @ObservationIgnored var onHandover: ((DataHandover.Outcome) -> Void)?
@@ -217,6 +219,7 @@ final class HelperManager: Loggable {
 
     private func accept(_ hello: HelperHello) async {
         stalledSince = hello.stalledSince
+        if runningSince != hello.startedAt { runningSince = hello.startedAt }
         if hello.debugLogging != Preferences.loggingEnabled { await matchDebugLogging() }
         if case .paused(let until) = hello.phase { return set(.paused(until: until)) }
         guard hello.phase != .starting else { return set(.failed("It's taking long to start.")) }

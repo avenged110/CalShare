@@ -44,6 +44,69 @@ struct PageScrollView<Content: View>: View {
 
 // MARK: - Pages
 
+extension View {
+    /// Gives a page's content the fixed width it has beside the sidebar, centered in whatever
+    /// room there is. Hiding the sidebar then never lays the content out again; it only moves.
+    func pageColumn() -> some View {
+        frame(width: Layout.pageWidth)
+            .frame(maxWidth: .infinity)
+    }
+}
+
+/// The scroll container of a dashboard page: it fills the window, so its scroll bar is at the
+/// window's edge, and centers its content in a column of the page's width (see `pageColumn`).
+struct ColumnScrollView<Content: View>: View {
+    @Environment(AppModel.self) private var model
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) { self.content = content() }
+
+    var body: some View {
+        PageScrollView {
+            PageColumnHost(model: model, content: content)
+                .pageColumn()
+        }
+    }
+}
+
+/// Hosts a page's content in an NSHostingView of its own. SwiftUI does work for every view it
+/// moves, which on a long page, such as 200 requests, drops frames while the sidebar moves. This
+/// way there's a single view to move, and AppKit moves it.
+private struct PageColumnHost<Content: View>: NSViewRepresentable {
+    let model: AppModel
+    let content: Content
+    /// Which evaluation of the page `content` is from. The scroll view hands the same one over
+    /// again at each new width, and applying it again would lay the whole page out.
+    let revision = AppKitScrollRevision.next()
+
+    final class Host: NSHostingView<AnyView> {
+        var revision = 0
+    }
+
+    private var root: AnyView {
+        AnyView(content.frame(width: Layout.pageWidth).modifier(ModelEnvironment(model: model)))
+    }
+
+    func makeNSView(context: Context) -> Host {
+        let host = Host(rootView: root)
+        host.revision = revision
+        host.sizingOptions = [.intrinsicContentSize]
+        host.safeAreaRegions = []
+        return host
+    }
+
+    func updateNSView(_ host: Host, context: Context) {
+        guard host.revision != revision else { return }
+        host.revision = revision
+        host.rootView = root
+    }
+
+    /// Asked again whenever the content changes its height.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Host, context: Context) -> CGSize? {
+        CGSize(width: Layout.pageWidth, height: nsView.intrinsicContentSize.height)
+    }
+}
+
 /// A dashboard page: an optional introduction, then the page's content, scrolling. The
 /// page's name is in the window's toolbar, not repeated here.
 struct SectionPage<Content: View>: View {
@@ -56,7 +119,7 @@ struct SectionPage<Content: View>: View {
     }
 
     var body: some View {
-        PageScrollView {
+        ColumnScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 if let introduction {
                     Text(introduction)
@@ -98,6 +161,7 @@ struct PageHeader<Controls: View>: View {
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: Self.height)
+        .pageColumn()
     }
 }
 
@@ -117,6 +181,34 @@ struct HeaderedPage<Controls: View, Content: View>: View {
             Divider()
             SectionPage { content }
         }
+    }
+}
+
+/// What a page shows in place of its content while there is none, centered in the room the
+/// content would have. ContentUnavailableView alone is only as large as its text, and lands
+/// wherever the views around it are aligned to.
+struct PagePlaceholder: View {
+    let title: String
+    let symbol: String
+    let detail: String?
+
+    init(_ title: String, symbol: String, detail: String? = nil) {
+        self.title = title
+        self.symbol = symbol
+        self.detail = detail
+    }
+
+    var body: some View {
+        ContentUnavailableView(title, systemImage: symbol, description: detail.map { Text($0) })
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+extension View {
+    /// Centers a card's text that stands in for content there is none of yet.
+    func cardPlaceholder() -> some View {
+        multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
     }
 }
 
@@ -282,26 +374,6 @@ struct NotedToggle: View {
     }
 }
 
-/// A checkbox row in the TableRow layout: the title (and any note) leading, the checkbox
-/// trailing with the other rows' controls, placed as in TableRow.
-struct TableToggle: View {
-    let title: String
-    var note: String?
-    @Binding var isOn: Bool
-
-    init(_ title: String, note: String? = nil, isOn: Binding<Bool>) {
-        self.title = title
-        self.note = note
-        self._isOn = isOn
-    }
-
-    var body: some View {
-        TableRow(title, note: note) {
-            Toggle(title, isOn: $isOn).labelsHidden()
-        }
-    }
-}
-
 /// AppKit's color for the text of a disabled control, for titles that sit beside one.
 let disabledControlTextColor = Color(nsColor: .disabledControlTextColor)
 
@@ -329,27 +401,6 @@ struct LabelWithNote: View {
                     .foregroundStyle(isEnabled ? AnyShapeStyle(.secondary) : AnyShapeStyle(.quaternary))
                     .fixedSize(horizontal: false, vertical: true)
             }
-        }
-    }
-}
-
-/// A titled group of tables, the way grouped Form sections read.
-struct TableSection<Content: View>: View {
-    let title: String
-    var footer: String?
-    let content: Content
-
-    init(_ title: String, footer: String? = nil, @ViewBuilder content: () -> Content) {
-        self.title = title
-        self.footer = footer
-        self.content = content()
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.headline)
-            GroupedTable(style: .card) { content }
-            if let footer { TableFooter(footer) }
         }
     }
 }
@@ -399,6 +450,9 @@ struct Card<Header: View, Content: View>: View {
     let header: Header?
     /// The space between the header's content and the divider.
     var headerBottomPadding: CGFloat
+    /// Above and below the content.
+    var contentPadding: CGFloat = 16
+    var spacing: CGFloat = 10
     let content: Content
 
     init(height: CGFloat? = nil, @ViewBuilder content: () -> Content) where Header == EmptyView {
@@ -408,11 +462,13 @@ struct Card<Header: View, Content: View>: View {
         self.content = content()
     }
 
-    init(height: CGFloat? = nil, headerBottomPadding: CGFloat = 12,
+    init(height: CGFloat? = nil, headerBottomPadding: CGFloat = 12, contentPadding: CGFloat = 16, spacing: CGFloat = 10,
          @ViewBuilder header: () -> Header, @ViewBuilder content: () -> Content) {
         self.height = height
         self.header = header()
         self.headerBottomPadding = headerBottomPadding
+        self.contentPadding = contentPadding
+        self.spacing = spacing
         self.content = content()
     }
 
@@ -434,8 +490,9 @@ struct Card<Header: View, Content: View>: View {
                 Divider()
                     .padding(.horizontal, 16)
             }
-            VStack(alignment: .leading, spacing: 10) { content }
-                .padding(16)
+            VStack(alignment: .leading, spacing: spacing) { content }
+                .padding(.horizontal, 16)
+                .padding(.vertical, contentPadding)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .topLeading)
@@ -446,6 +503,11 @@ struct Card<Header: View, Content: View>: View {
 extension FieldEdgeStyle {
     /// The cards' edge: the standard field edge, rounder.
     static let card = FieldEdgeStyle(cornerRadius: 12)
+}
+
+extension SettingsTableStyle {
+    /// Settings' tables in the cards' own chrome.
+    static let card = SettingsTableStyle(chrome: { AnyView($0.fieldEdgeChrome(.card)) })
 }
 
 /// The label column of a value table (CopyableValue rows and rows built like them).
@@ -655,7 +717,7 @@ struct PasswordField: View {
 // MARK: - Status badges
 
 /// A health state's badge: UtilityKit's `SymbolBadge`, with the state's glyph on its color.
-/// Every badge (the sidebar's, the Overview's large one and the cards') is this one view,
+/// Every badge (the sidebar's, the Dashboard's large one and the cards') is this one view,
 /// so they behave identically wherever they sit.
 extension SymbolBadge {
     init(_ state: HealthState, diameter: CGFloat = 16) {

@@ -113,6 +113,10 @@ final class TrustingDelegate: NSObject, URLSessionTaskDelegate, @unchecked Senda
         #expect(snapshot.requests.count >= 6)
         #expect(snapshot.health.first { $0.id == "server" }?.state == .ok)
         #expect(snapshot.health.first { $0.id == "certificate" }?.state == .ok)
+        // The dashboard lays out one card per placeholder and shows nothing else.
+        #expect(snapshot.health.map(\.id) == ComponentHealth.placeholders.map(\.id))
+        #expect(snapshot.health.map(\.title) == ComponentHealth.placeholders.map(\.title))
+        #expect(snapshot.health.first { $0.id == "setup" }?.state == .ok)
         #expect(SelfProbe.run(port: ports.https, authorityDER: supervisor.authorityCertificate!))
     }
 

@@ -49,6 +49,7 @@ public final class HelperService: NSObject, NSXPCListenerDelegate, HelperXPC, Lo
     private let trustsAnyone: Bool
     private let actions: Actions
     private let state = Locked(State())
+    private let startedAt = Date()
     /// Requests run here, so one that takes long, such as a restore, never holds up a hello.
     private let work = DispatchQueue(label: "CalShare.Helper.Requests", qos: .userInitiated, attributes: .concurrent)
     /// Handing over data, starting and exporting: one at a time.
@@ -176,6 +177,7 @@ public final class HelperService: NSObject, NSXPCListenerDelegate, HelperXPC, Lo
         var complete = hello
         complete.importedID = DataHandover.importedID(paths)
         complete.debugLogging = state.current.debugLogging
+        complete.startedAt = startedAt
         log("Hello: \(complete.phase)\(complete.stalledSince.map { ", server not responding since \($0)" } ?? "")")
         reply((try? JSONEncoder().encode(complete)) ?? Data())
     }

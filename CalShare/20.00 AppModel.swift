@@ -20,7 +20,8 @@ enum SidebarItem: String, Hashable, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .overview: "Overview"
+        // Named for the window's main page, and the menu bar item's "Open Dashboard".
+        case .overview: "Dashboard"
         case .accounts: "Accounts"
         case .devices: "Devices"
         case .backups: "Backups"
@@ -228,7 +229,7 @@ final class AppModel: Loggable {
 
     /// While the helper isn't running, its last report can't be trusted: every component waits,
     /// and a card saying why goes at the front, which turns the overall status, the menu bar,
-    /// and the Overview's summary with it. A restart that's over in a few seconds shows nothing.
+    /// and the Dashboard's summary with it. A restart that's over in a few seconds shows nothing.
     private func showHelperProblem() {
         let since = failingSince ?? Date()
         failingSince = since
@@ -249,16 +250,24 @@ final class AppModel: Loggable {
 
     private func publish(_ snapshot: SupervisorSnapshot) {
         var snapshot = snapshot
-        if let problem = helperProblem {
-            snapshot.health.insert(ComponentHealth(id: Self.helperID, title: "CalShare Helper", symbol: "gearshape.2", state: problem.state,
-                                                   summary: problem.summary, detail: problem.detail), at: 0)
-        }
+        if helperProblem != nil { snapshot.health.insert(helperHealth, at: 0) }
         // Only a changed snapshot is published: every page reading it re-renders, and most
         // refreshes (the timer's, a burst of syncs) bring nothing new.
         if snapshot != self.snapshot { self.snapshot = snapshot }
     }
 
-    static let helperID = "helper"
+    /// The helper's own card. The app makes it, since a helper that isn't running can't report that.
+    var helperHealth: ComponentHealth {
+        func card(_ state: HealthState, _ summary: String, _ detail: String?) -> ComponentHealth {
+            ComponentHealth(id: "helper", title: "CalShare Helper", symbol: "gearshape.2", state: state, summary: summary, detail: detail)
+        }
+        if let problem = helperProblem { return card(problem.state, problem.summary, problem.detail) }
+        guard helper.isRunning else { return card(.working, "Starting…", nil) }
+        let detail = "Runs the server in the background, whether or not CalShare is open."
+        guard let since = helper.runningSince else { return card(.ok, "Running", detail) }
+        let day: Date.FormatStyle.DateStyle = Calendar.current.isDateInToday(since) ? .omitted : .abbreviated
+        return card(.ok, "Running since \(since.formatted(date: day, time: .shortened))", detail)
+    }
 
     /// Starting up, until the first report or a problem that keeps one from coming.
     var overallState: HealthState { hasLoaded || helperProblem != nil ? snapshot.overallState : .working }
@@ -266,7 +275,7 @@ final class AppModel: Loggable {
     /// What's wrong with the helper itself, if anything.
     var helperProblem: HelperProblem? { HelperProblem(helper.state, stalledSince: helper.stalledSince) }
 
-    /// The button on the helper's card.
+    /// What the button on the helper's card does.
     func resolveHelperProblem(_ action: HelperProblem.Action) {
         switch action {
         case .tryAgain:

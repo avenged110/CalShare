@@ -27,7 +27,7 @@ struct DevicesView: View {
             }
             .disabled(accounts.count < 2)
         } content: {
-            // Read inside the scroll view, as on the Overview (see OverviewView): only a
+            // Read inside the scroll view, as on the Dashboard (see OverviewView): only a
             // different account makes this a new page.
             DevicesContent(username: username)
         }
@@ -51,7 +51,9 @@ private struct DevicesContent: View {
         } else {
             Card {
                 Text("Create an Account First").font(.headline)
+                    .cardPlaceholder()
                 Button("Go to Accounts") { model.show(.accounts) }
+                    .cardPlaceholder()
             }
         }
         ConnectedDevicesCard()
@@ -401,6 +403,7 @@ struct ConnectedDevicesCard: View {
             if model.snapshot.clients.isEmpty {
                 Text("No device has synced in the last 30 days.")
                     .foregroundStyle(.secondary)
+                    .cardPlaceholder()
             } else {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                     GridRow {

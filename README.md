@@ -32,7 +32,7 @@ Because CalShare Helper can only serve content to clients while the Mac is awake
 
 When you upgrade from a version without CalShare Helper, your data is moved to it the first time you open CalShare, and devices don't need to be set up again. The original files are kept for 30 days in a folder named "Before CalShare Helper" in CalShare's container.
 
-To uninstall, turn off "Run CalShare Helper" in CalShare's Settings, quit CalShare, and then move it to the Trash.
+To uninstall, turn off "CalShare helper" under "Troubleshooting" in CalShare's Settings, quit CalShare, and then move it to the Trash.
 
 If you build CalShare yourself, choose your own signing certificate for both the CalShare and CalShare Helper targets. CalShare and its helper only accept connections from each other, which they verify by that certificate.
 

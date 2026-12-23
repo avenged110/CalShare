@@ -225,7 +225,7 @@ struct SetupAssistant: View {
     }
 
     private var checkItems: [ComponentHealth] {
-        let wanted: Set<String> = ["server", "setup", "access", "certificate", "network", "bonjour", "database"]
+        let wanted: Set<String> = ["server", "setup", "access", "certificate", "network", "database"]
         return model.snapshot.health.filter { wanted.contains($0.id) }
     }
 
