@@ -93,6 +93,7 @@ final class AppModel: Loggable {
         helper.onShowOverview = { [weak self] in self?.show(.overview) }
         helper.onHandover = { [weak self] in self?.handedOver($0) }
         removeLeftoverProfiles()
+        logState()
         refresh()
         // A slow tick picks up what changes without telling the model, such as connection
         // counts, and notices a helper that has stopped.
@@ -119,6 +120,12 @@ final class AppModel: Loggable {
                 Task { @MainActor in self?.reportDashboard() }
             }
         }
+    }
+
+    /// What the app's side of the debug log starts with.
+    func logState() {
+        log("Launch at login: \(HelperManager.name(SMAppService.mainApp.status)); launches to \(Preferences.launchTo.rawValue); closes to the menu bar: \(Preferences.closeToMenuBar); "
+            + "helper turned \(Preferences.helperEnabled ? "on" : "off"), has served: \(Preferences.helperHasServed); older data here: \(DataHandover.holdsData(.standard)); helper: \(helper.state)")
     }
 
     /// CalShare quits; the server runs on in CalShare Helper.
@@ -199,12 +206,14 @@ final class AppModel: Loggable {
             }
             reportDashboard()
         } catch HelperError.timedOut {
+            log("The helper didn't send its status in time", level: .warning)
             // Either the server is stuck, which the helper says and sees to, or the helper is
             // frozen as a whole, which only registering it again can fix.
             await helper.ensureRunning()
             showHelperProblem()
         } catch {
             // Usually a restart that's over in a moment; ensureRunning sees to anything else.
+            if failingSince == nil { log("Couldn't get the status: \(error)", level: .warning) }
             try? await Task.sleep(for: .milliseconds(200))
             await helper.ensureRunning()
             showHelperProblem()
@@ -357,6 +366,7 @@ final class AppModel: Loggable {
     }
 
     func present(_ alert: HostAlert) {
+        log("Showing “\(alert.title)”: \(alert.message)")
         alerts.enqueue(alert)
     }
 
@@ -405,6 +415,7 @@ final class AppModel: Loggable {
                             "macOS refused the change (\(error.localizedDescription)). You can add CalShare in System Settings › General › Login Items."))
         }
         loginItemEnabled = SMAppService.mainApp.status == .enabled
+        log("Launch at login turned \(enabled ? "on" : "off"); macOS says \(HelperManager.name(SMAppService.mainApp.status))")
     }
 
     // MARK: Devices
@@ -437,8 +448,8 @@ final class AppModel: Loggable {
             guard FileManager.default.createFile(atPath: url.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
                 throw CocoaError(.fileWriteUnknown)
             }
-            NSWorkspace.shared.open(url)
-            log("Opened profile for \(username)")
+            let opened = NSWorkspace.shared.open(url)
+            log("Opened profile for \(username): \(opened)")
             // macOS copies an opened profile into its own store straight away; the file has
             // no further use, and it should not linger with a password in it.
             Task {
@@ -500,7 +511,8 @@ final class AppModel: Loggable {
         let add: [CFString: Any] = [kSecClass: kSecClassCertificate, kSecValueRef: certificate]
         // Best effort: trust settings work without it, since the server sends the
         // authority in every handshake.
-        _ = SecItemAdd(add as CFDictionary, nil)
+        let added = SecItemAdd(add as CFDictionary, nil)
+        if added != errSecSuccess { Logger.log("Adding the certificate to the keychain: \(added)", cName: "[AppModel]") }
         // Trusted as a root for TLS server certificates only. With no settings array it
         // would be trusted for every purpose, code signing and S/MIME included, which a
         // private authority for one server has no need of.

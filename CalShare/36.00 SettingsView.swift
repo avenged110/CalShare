@@ -123,19 +123,25 @@ private struct SettingsContent: View {
             }
 
             TableSection("Troubleshooting") {
-                TableToggle("Debug logging", note: "Messages are buffered before being written to disk every ten seconds.",
+                TableToggle("Debug logging", note: "Messages are buffered before being written to disk every second.",
                             isOn: $loggingEnabled)
                     .onChange(of: loggingEnabled) { _, enabled in
                         if !enabled { Logger.shutdownLogging() }
                         // The helper, which does nearly all of the work, has a log of its own.
-                        model.updateConfiguration { $0.debugLogging = enabled }
+                        Task { await model.helper.matchDebugLogging() }
+                        if enabled {
+                            Diagnostics.logLaunch()
+                            model.logState()
+                        }
                     }
                 HStack {
                     Spacer()
                     Button("Reveal Logs in Finder") {
                         Logger.prepareLogDirectory()
                         NSWorkspace.shared.activateFileViewerSelecting([Logger.safeLogFileURL])
-                        Task { try? await model.server.revealLog() }
+                        // The helper shows its own. When it can't, which is when its log matters most,
+                        // the Finder still can.
+                        Task { do { try await model.server.revealLog() } catch { NSWorkspace.shared.activateFileViewerSelecting([HelperManager.logURL]) } }
                     }
                     Button(SharedText.setupAssistant) { model.showSetupAssistant = true }
                 }

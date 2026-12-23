@@ -123,9 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, Loggable {
 
     override init() {
         Preferences.registerDefaults()
-        Logger.bootstrap(.init(fileName: "CalShare.log",
-                               destination: .applicationSupport,
-                               isEnabled: { Preferences.loggingEnabled }))
+        Logger.bootstrap(Diagnostics.logger(fileName: "CalShare.log", isEnabled: { Preferences.loggingEnabled }))
         Logger.prepareLogDirectory()
         // A fixed-size single-window app has no use for window tabbing, and leaving it on
         // adds "Show Tab Bar" and "Merge All Windows" to the menus.
@@ -142,7 +140,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, Loggable {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        log("Launched")
+        Diagnostics.logExceptions()
+        Diagnostics.logLaunch()
+        Diagnostics.logSystemEvents()
         HelpMenuRemover.install()
         model.start()
         DockPresence.install()
@@ -170,6 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, Loggable {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        log("Quitting")
         menuBarItem.prepareForTermination()
         model.stop()
         Logger.shutdownLoggingBlocking()

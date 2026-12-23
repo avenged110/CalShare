@@ -16,7 +16,9 @@
 import CryptoKit
 import Foundation
 
-public enum DataHandover {
+public enum DataHandover: Loggable {
+    public static let logTag = "[Handover]"
+
     /// The originals, once the helper has them.
     static let keptFolder = "Before CalShare Helper"
     /// Data an older version left that the helper didn't take, having its own.
@@ -96,6 +98,7 @@ public enum DataHandover {
             return .nothing
         }
         let files = try files(in: paths)
+        log("There is data in \(paths.base.path): \(files.keys.sorted().joined(separator: ", ")). The helper is \(hello.phase)")
         // Backups or settings alone still go: the Supervisor knows what to do with them.
         var manifest: [String: Data] = [:]
         for (name, url) in files {
@@ -123,6 +126,7 @@ public enum DataHandover {
             defer { try? handle.close() }
             try await helper.stage(name, contents: handle, digest: manifest[name] ?? Data())
         }
+        log("Sent \(files.count) files; asking the helper to use them")
         try await helper.commitImport(manifest)
         _ = try setAside(paths, as: keptFolder)
         return .handedOver
@@ -173,6 +177,7 @@ public enum DataHandover {
             try files.moveItem(at: item, to: filling.appendingPathComponent(item.lastPathComponent))
         }
         try files.moveItem(at: filling, to: folder)
+        log("Moved the originals to “\(folder.lastPathComponent)”")
         return folder
     }
 
@@ -180,6 +185,7 @@ public enum DataHandover {
         let items = (try? FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: [.creationDateKey])) ?? []
         for item in items where item.lastPathComponent.hasPrefix(keptFolder) && !item.lastPathComponent.hasSuffix(unfinishedSuffix) {
             guard let made = try? item.resourceValues(forKeys: [.creationDateKey]).creationDate, Date().timeIntervalSince(made) > keepFor else { continue }
+            log("Removing “\(item.lastPathComponent)”, kept for a month")
             try? FileManager.default.removeItem(at: item)
         }
     }

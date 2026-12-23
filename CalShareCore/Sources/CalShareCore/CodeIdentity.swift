@@ -48,6 +48,12 @@ public enum CodeIdentity {
         return uniqueID(at: url).map { "identifier \"\(identifier)\" and cdhash H\"\(hex($0))\"" }
     }
 
+    /// The name on the certificate this code was signed with; nil when there is none.
+    static var signer: String? {
+        guard let code = ownCode(), let certificates = information(code)?[kSecCodeInfoCertificates as String] as? [SecCertificate] else { return nil }
+        return certificates.first.flatMap { SecCertificateCopySubjectSummary($0) as String? }
+    }
+
     static func hex(_ bytes: some Sequence<UInt8>) -> String {
         bytes.map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined()
     }

@@ -62,6 +62,8 @@ public struct HelperHello: Codable, Sendable, Equatable {
     /// Where it runs from. The same helper at another path belongs to a copy of CalShare that was
     /// moved, or that may be deleted.
     public var path: String?
+    /// What the app said about debug logging since the helper started; nil when it has yet to.
+    public var debugLogging: Bool?
 }
 
 public enum HelperRequest: Codable, Sendable {
@@ -89,15 +91,19 @@ public enum HelperRequest: Codable, Sendable {
     case finishExport(count: Int, folder: String?)
     case revealBackups
     case revealLog
+    case debugLogging(Bool)
     /// Whether the dashboard is in front, where a notification would only repeat it.
     case dashboardInFront(Bool)
     case eraseAllData
+
+    /// For the debug log: which request it is, never what's in it, as that can be a password.
+    var name: String { Mirror(reflecting: self).children.first?.label ?? "\(self)" }
 
     /// Whether asking twice is the same as asking once, so it can be repeated when the helper
     /// restarts before answering.
     var isRepeatable: Bool {
         switch self {
-        case .snapshot, .checkPassword, .profile, .authorityCertificate, .checkTrustNow, .recheckTrust, .verifyData, .dashboardInFront, .begin: true
+        case .snapshot, .checkPassword, .profile, .authorityCertificate, .checkTrustNow, .recheckTrust, .verifyData, .dashboardInFront, .debugLogging, .begin: true
         default: false
         }
     }

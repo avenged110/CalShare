@@ -58,14 +58,17 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, Loggable {
         }
         let paths = CalSharePaths.helper
         Self.readLoggingSetting(paths)
-        Logger.bootstrap(.init(fileName: "CalShare Helper.log", destination: .applicationSupport,
-                               isEnabled: { HelperDelegate.debugLogging.current }, observer: Supervisor.logObserver))
+        Logger.bootstrap(Diagnostics.logger(fileName: "CalShare Helper.log", isEnabled: { HelperDelegate.debugLogging.current }, observer: Supervisor.logObserver))
         Logger.prepareLogDirectory()
-        log("Started (pid \(getpid()))")
+        Diagnostics.logExceptions()
+        Diagnostics.logLaunch()
+        Diagnostics.logSystemEvents()
 
         var history = HelperGuard.load(from: Self.guardURL)
+        log("Before this: \(history.summary)")
         let (pause, wasForced) = history.begin()
         history.save(to: Self.guardURL)
+        if pause > 0 { log("Too many failures in a row; waiting \(Int(pause)) s", level: .warning) }
 
         let notifier = ProblemNotifier()
         self.notifier = notifier
@@ -75,6 +78,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, Loggable {
             Logger.prepareLogDirectory()
             Task { @MainActor in NSWorkspace.shared.activateFileViewerSelecting([Logger.safeLogFileURL]) }
         }
+        actions.debugLogging = { on in Self.setDebugLogging(on) }
         actions.erased = {
             Self.debugLogging.withLock { $0 = false }
             Logger.shutdownLoggingBlocking()
@@ -108,6 +112,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, Loggable {
     /// This way it ends like any other time it's asked to.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard service != nil else { return .terminateNow }
+        log("macOS asked it to quit")
         kill(getpid(), SIGTERM)
         return .terminateLater
     }
@@ -122,10 +127,11 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, Loggable {
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "CalShare.Helper.Health", qos: .utility))
         // The notifier needs a sense of time, and some states change without an update.
         timer.schedule(deadline: .now() + 2, repeating: 15, leeway: .seconds(3))
+        let changes = Locked(Diagnostics.HealthChanges())
         timer.setEventHandler { [weak supervisor] in
             guard let supervisor, supervisor.stalledSince == nil else { return }
             let (configuration, health) = supervisor.healthReport()
-            debugLogging.withLock { $0 = configuration.debugLogging }
+            changes.withLock { $0.log(health) }
             Task { @MainActor in notifier.update(configuration, health) }
         }
         timer.resume()
@@ -135,10 +141,25 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, Loggable {
     private struct Timer: @unchecked Sendable { let source: any DispatchSourceTimer }
     nonisolated private static let healthTimer = Locked<Timer?>(nil)
 
-    /// The setting as saved, before there's a Supervisor to ask.
+    /// The setting as saved, before there's a Supervisor to ask. Without any settings, it's on
+    /// until CalShare says otherwise: taking over an older version's data is what comes next, and
+    /// the one thing a log would be missed for.
     nonisolated private static func readLoggingSetting(_ paths: CalSharePaths) {
         let saved = (try? Data(contentsOf: paths.configuration)).flatMap { try? JSONDecoder().decode(ServerConfiguration.self, from: $0) }
-        debugLogging.withLock { $0 = saved?.debugLogging ?? false }
+        debugLogging.withLock { $0 = saved?.debugLogging ?? true }
+        isUndecided.withLock { $0 = saved == nil }
+    }
+
+    /// Whether the log was turned on without being asked for.
+    nonisolated private static let isUndecided = Locked(false)
+
+    nonisolated private static func setDebugLogging(_ on: Bool) {
+        let wasUndecided = isUndecided.withLock { undecided in defer { undecided = false }; return undecided }
+        let was = debugLogging.withLock { current in defer { current = on }; return current }
+        guard was != on else { return }
+        if on { return Diagnostics.logLaunch() }
+        Diagnostics.flushLog()
+        if wasUndecided { try? FileManager.default.removeItem(at: Logger.safeLogFileURL) }
     }
 
     // MARK: Ending
@@ -150,7 +171,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, Loggable {
         // A handler that does nothing, rather than SIG_IGN, which would be inherited.
         _ = signal(SIGTERM) { _ in }
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: DispatchQueue(label: "CalShare.Helper.Termination", qos: .userInitiated))
-        source.setEventHandler { end(service, ending) {
+        source.setEventHandler { log("Asked to stop (SIGTERM)"); end(service, ending) {
             _ = signal(SIGTERM, SIG_DFL)
             kill(getpid(), SIGTERM)
             sleep(2)
@@ -166,7 +187,11 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, Loggable {
         log("Stopping")
         // Stopping waits for whatever the server is doing. launchd's patience ends after 30
         // seconds, but nobody else's would.
-        DispatchQueue(label: "CalShare.Helper.Deadline", qos: .userInitiated).asyncAfter(deadline: .now() + 60) { _exit(1) }
+        DispatchQueue(label: "CalShare.Helper.Deadline", qos: .userInitiated).asyncAfter(deadline: .now() + 60) {
+            log("Stopping took too long; ending anyway", level: .error)
+            Diagnostics.flushLog()
+            _exit(1)
+        }
         service.stop()
         var history = HelperGuard.load(from: guardURL)
         history.endCleanly()
@@ -180,9 +205,10 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, Loggable {
     /// confirmed is already on disk.
     nonisolated private static func forceRestart(because reason: String) {
         var history = HelperGuard.load(from: guardURL)
-        guard history.mayForceRestart() else { return }
+        guard history.mayForceRestart() else { return log("Not restarting, though \(reason): it did within the hour", level: .warning) }
         history.save(to: guardURL)
-        log("Restarting: \(reason)", level: .error)
+        log("Restarting: \(reason). \(Diagnostics.vitals)", level: .error)
+        Diagnostics.flushLog()
         abort()
     }
 
@@ -223,7 +249,9 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, Loggable {
             guard gone else { return }
             if now != nil {
                 if CodeIdentity.uniqueID(at: Bundle.main.bundleURL) == CodeIdentity.own { return copy.withLock { $0 = (now, 0) } }
-                guard CodeIdentity.isIntact(at: Bundle.main.bundleURL) else { return }
+                guard CodeIdentity.isIntact(at: Bundle.main.bundleURL) else {
+                    return Self.log("CalShare was replaced, but the new copy isn't whole (yet)", level: .warning)
+                }
             }
             Self.log(now == nil ? "CalShare was moved or deleted" : "CalShare was updated")
             Self.end(service, ending)

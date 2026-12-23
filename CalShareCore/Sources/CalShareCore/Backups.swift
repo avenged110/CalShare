@@ -66,6 +66,7 @@ public final class BackupManager: @unchecked Sendable, Loggable {
     /// Writes and verifies a backup. Throws if the copy cannot be verified.
     @discardableResult
     public func create(from store: Store, kind: String) throws -> BackupRecord {
+        let started = DispatchTime.now().uptimeNanoseconds
         var date = Date()
         var url = directory.appendingPathComponent("CalShare-\(kind)-\(Self.stampFormatter.string(from: date)).sqlite")
         while FileManager.default.fileExists(atPath: url.path) {
@@ -90,8 +91,8 @@ public final class BackupManager: @unchecked Sendable, Loggable {
         }
         try FileManager.default.moveItem(at: partial, to: url)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        log("Created \(kind) backup \(url.lastPathComponent)")
         let size = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        log("Created \(kind) backup \(url.lastPathComponent), \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)), in \((DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000) ms")
         return BackupRecord(url: url, date: date, size: size, kind: kind)
     }
 

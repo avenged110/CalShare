@@ -125,7 +125,10 @@ public final class Store: @unchecked Sendable {
     public init(url: URL) throws {
         db = try SQLiteConnection(url: url)
         file = Self.fileIdentity(url)
-        try db.execute("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
+        // fullfsync: through the drive's own cache too. Without it, a power failure could take back
+        // changes devices were told are saved, and their sync tokens with them, which later changes
+        // would then reuse: a device could miss those for good.
+        try db.execute("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; PRAGMA foreign_keys=ON;")
         try migrate()
         epoch.withLock { $0 = (try? db.queryOne("SELECT value FROM meta WHERE key = 'sync_epoch'"))??.string("value") ?? "" }
     }

@@ -81,6 +81,18 @@ public struct ServerConfiguration: Codable, Equatable, Sendable {
 }
 
 extension ServerConfiguration {
+    /// For the debug log: every setting, or only those that differ from `old`. None is a secret.
+    func summary(since old: ServerConfiguration? = nil) -> String {
+        func fields(_ configuration: ServerConfiguration) -> [String: String] {
+            Dictionary(uniqueKeysWithValues: Mirror(reflecting: configuration).children.compactMap { child in
+                child.label.map { ($0, Mirror(reflecting: child.value).displayStyle == .optional ? (Mirror(reflecting: child.value).children.first.map { "\($0.value)" } ?? "none") : "\(child.value)") }
+            })
+        }
+        let (now, before) = (fields(self), old.map(fields))
+        return now.sorted { $0.key < $1.key }.filter { before == nil || before?[$0.key] != $0.value }
+            .map { key, value in "\(key): \(before?[key].map { "\($0) → " } ?? "")\(value)" }.joined(separator: ", ")
+    }
+
     /// These settings with what differs between `old` and `new` applied, and nothing else: the
     /// app edits the copy it last saw, and the helper may have changed others since.
     public func applying(changesFrom old: ServerConfiguration, to new: ServerConfiguration) throws -> ServerConfiguration {

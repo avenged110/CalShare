@@ -7,7 +7,9 @@
 
 import Foundation
 
-public struct HelperGuard: Codable, Sendable, Equatable {
+public struct HelperGuard: Codable, Sendable, Equatable, Loggable {
+    public static let logTag = "[HelperGuard]"
+
     /// When runs that didn't end as they should have were noticed.
     var failures: [Date] = []
     /// Whether the last run ended as it should have.
@@ -59,5 +61,13 @@ public struct HelperGuard: Codable, Sendable, Equatable {
         (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(HelperGuard.self, from: $0) } ?? HelperGuard()
     }
 
-    public func save(to url: URL) { try? JSONEncoder().encode(self).write(to: url, options: .atomic) }
+    public func save(to url: URL) {
+        do { try JSONEncoder().encode(self).write(to: url, options: .atomic) } catch { log("Couldn't save the history of restarts: \(error)", level: .warning) }
+    }
+
+    /// For the debug log, before `begin` changes it.
+    public var summary: String {
+        "the last run \(endedCleanly ? "ended normally" : "didn't end normally")\(wasForced ? ", because the helper restarted itself" : ""); "
+            + "failures within ten minutes: \(failures.count)\(build != nil && build != CodeIdentity.own ? "; a different build ran last" : "")"
+    }
 }

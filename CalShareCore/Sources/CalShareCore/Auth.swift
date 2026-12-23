@@ -94,6 +94,12 @@ public final class Authenticator: @unchecked Sendable, Loggable {
     public var maxFailures = 8
     public var failureWindow: TimeInterval = 15 * 60
     public var cacheLifetime: TimeInterval = 10 * 60
+    static let longestLockout: TimeInterval = 3_600
+
+    /// Whether a date is further ahead than any lockout lasts: it was set while the clock was
+    /// ahead, and could keep a device out for years once the clock is right.
+    static func isFromWrongClock(_ date: Date, now: Date) -> Bool { date.timeIntervalSince(now) > longestLockout }
+
     /// Reports lockouts to the activity log.
     public let onLockout = Locked<(@Sendable (String) -> Void)?>(nil)
 
@@ -114,6 +120,7 @@ public final class Authenticator: @unchecked Sendable, Loggable {
     public func authenticate(_ credentials: BasicCredentials?, from remoteAddress: String) -> Outcome {
         let address = Self.lockoutKey(remoteAddress)
         let now = Date()
+        state.withLock { if let attempts = $0.attempts[address], Self.isFromWrongClock(attempts.lockedUntil ?? attempts.windowStart, now: now) { $0.attempts[address] = nil } }
         if let locked = state.withLock({ $0.attempts[address]?.lockedUntil }), locked > now {
             return .lockedOut(retryAfter: locked.timeIntervalSince(now))
         }
@@ -143,6 +150,7 @@ public final class Authenticator: @unchecked Sendable, Loggable {
             }
             return .success(user)
         }
+        log("Sign-in as “\(username.clipped(to: 64))” from \(remoteAddress) failed: \(user == nil ? "there's no such account" : "wrong password")", level: .warning)
         recordFailure(address: address, now: now)
         return .failure
     }
@@ -158,7 +166,7 @@ public final class Authenticator: @unchecked Sendable, Loggable {
             attempts.failures += 1
             if attempts.failures >= maxFailures {
                 // 1, 2, 4 ... minutes, capped at an hour.
-                let duration = min(60 * pow(2, Double(attempts.lockouts)), 3_600)
+                let duration = min(60 * pow(2, Double(attempts.lockouts)), Self.longestLockout)
                 attempts.lockedUntil = now.addingTimeInterval(duration)
                 attempts.lockouts += 1
                 attempts.failures = 0

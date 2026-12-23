@@ -79,6 +79,7 @@ public final class HelperConnection: Sendable, Loggable {
             open = nil
             return current
         }
+        if dropped != nil { log("Lost the connection to CalShare Helper", level: .debug) }
         dropped?.connection.invalidate()
     }
 
@@ -105,6 +106,7 @@ public final class HelperConnection: Sendable, Loggable {
             let id = ObjectIdentifier(connection)
             let proxy = connection.remoteObjectProxyWithErrorHandler { [weak self] error in
                 self?.drop(id)
+                Self.log("Calling CalShare Helper failed: \((error as NSError).domain) \((error as NSError).code), \((error as NSError).userInfo[NSDebugDescriptionErrorKey] as? String ?? error.localizedDescription)", level: .warning)
                 settle(.failure(Self.translate(error as NSError)))
             }
             guard let helper = proxy as? any HelperXPC else { return settle(.failure(HelperError.unreachable)) }
@@ -137,6 +139,7 @@ public final class HelperConnection: Sendable, Loggable {
     /// one and return it still encoded.
     private func send(_ request: HelperRequest, timeout: TimeInterval = patience) async throws -> Data? {
         let encoded = try JSONEncoder().encode(request)
+        if !["snapshot", "dashboardInFront"].contains(request.name) { log("Asking for \(request.name)", level: .debug) }
         let once: @Sendable () async throws -> Data = {
             try await self.call(timeout: timeout) { helper, reply in helper.handle(encoded, reply: reply) }
         }
@@ -145,7 +148,10 @@ public final class HelperConnection: Sendable, Loggable {
             data = try await once()
         }
         let reply = try JSONDecoder().decode(HelperReply.self, from: data)
-        if let error = reply.error { throw HelperError.refused(error) }
+        if let error = reply.error {
+            log("\(request.name) was refused: \(error)", level: .warning)
+            throw HelperError.refused(error)
+        }
         return reply.value
     }
 
@@ -181,6 +187,7 @@ public final class HelperConnection: Sendable, Loggable {
     public func deleteBackup(_ record: BackupRecord) async throws { _ = try await send(.deleteBackup(record)) }
     public func verifyData() async throws -> VerificationReport { try await ask(.verifyData) }
     public func revealBackups() async throws { _ = try await send(.revealBackups) }
+    public func setDebugLogging(_ on: Bool) async throws { _ = try await send(.debugLogging(on), timeout: 5) }
     public func revealLog() async throws { _ = try await send(.revealLog) }
     public func setDashboardInFront(_ inFront: Bool) async throws { _ = try await send(.dashboardInFront(inFront), timeout: 5) }
     public func eraseAllData() async throws { _ = try await send(.eraseAllData) }

@@ -442,6 +442,59 @@ import Testing
         #expect(files.fileExists(atPath: full.appPaths.base.appendingPathComponent(DataHandover.keptFolder).path))
     }
 
+    /// The log must never hold a password, whichever way a request or a setting is described in it.
+    @Test func requestsAreNamedWithoutTheirContents() {
+        #expect(HelperRequest.setPassword("secret", username: "carol").name == "setPassword")
+        #expect(HelperRequest.createAccount(username: "a", displayName: "b", password: "secret").name == "createAccount")
+        #expect(HelperRequest.profile(username: "a", password: "secret", forThisMac: true).name == "profile")
+        #expect(HelperRequest.checkPassword("secret", username: "a").name == "checkPassword")
+        #expect(HelperRequest.snapshot.name == "snapshot")
+        #expect(HelperRequest.debugLogging(true).name == "debugLogging")
+    }
+
+    @Test func setupLinksAreMaskedInTheLog() {
+        #expect(HTTPRequest(method: "GET", target: "/enroll/token").loggedPath == "/enroll/…")
+    }
+
+    @Test func lockoutsFromAWrongClockAreRecognized() {
+        let now = Date()
+        #expect(!Authenticator.isFromWrongClock(now.addingTimeInterval(3_600), now: now))
+        #expect(!Authenticator.isFromWrongClock(now.addingTimeInterval(-60), now: now))
+        #expect(Authenticator.isFromWrongClock(now.addingTimeInterval(86_400), now: now))
+    }
+
+    @Test func settingsChangesAreDescribed() {
+        let old = ServerConfiguration()
+        var new = old
+        new.keepAwake = true
+        new.preferredHostname = "mac.example"
+        #expect(new.summary(since: old) == "keepAwake: false → true, preferredHostname: none → mac.example")
+        #expect(old.summary(since: old).isEmpty)
+        #expect(old.summary().contains("httpsPort: 8443"))
+    }
+
+    /// The setting reaches a helper that has no server yet, and the server's settings once it has.
+    @Test func debugLoggingIsPassedOnBeforeThereIsAServer() async throws {
+        let base = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let seen = Locked<[Bool]>([])
+        var actions = HelperService.Actions()
+        actions.debugLogging = { on in seen.withLock { $0.append(on) } }
+        let pair = Pair(at: base, actions: actions)
+        defer { pair.end() }
+        pair.service.resume()
+        // Nil, so that the app states its setting to every new run.
+        #expect(try await pair.client.hello(timeout: 5).debugLogging == nil)
+        try await pair.client.setDebugLogging(true)
+        #expect(try await pair.client.hello(timeout: 5).debugLogging == true)
+        #expect(seen.current == [true])
+        try await pair.client.begin()
+        #expect(try await pair.readyOnFreePorts().configuration.debugLogging)
+        try await pair.client.setDebugLogging(false)
+        #expect(try await !pair.client.snapshot().configuration.debugLogging)
+        #expect(seen.current == [true, false])
+    }
+
     // MARK: Rules
 
     @Test func onlyChangedSettingsAreApplied() throws {

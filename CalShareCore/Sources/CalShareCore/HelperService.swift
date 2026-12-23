@@ -19,6 +19,8 @@ public final class HelperService: NSObject, NSXPCListenerDelegate, HelperXPC, Lo
         public var erased: @Sendable () -> Void = {}
         /// The server has started; set what depends on it.
         public var started: @Sendable (Supervisor) -> Void = { _ in }
+        /// Turns the debug log on or off.
+        public var debugLogging: @Sendable (Bool) -> Void = { _ in }
         public init() {}
     }
 
@@ -28,6 +30,8 @@ public final class HelperService: NSObject, NSXPCListenerDelegate, HelperXPC, Lo
         var awaitsData = false
         var pausedUntil: Date?
         var opensOverview = false
+        /// The app's setting for debug logging; nil until it has said so during this run.
+        var debugLogging: Bool?
         var connections: [ObjectIdentifier: Client] = [:]
         var stopped = false
     }
@@ -73,6 +77,7 @@ public final class HelperService: NSObject, NSXPCListenerDelegate, HelperXPC, Lo
         exclusive.lock()
         defer { exclusive.unlock() }
         // From a handover that was interrupted; the app starts it over.
+        if FileManager.default.fileExists(atPath: DataHandover.staging(for: paths).path) { log("Removing what an interrupted hand-over left", level: .warning) }
         try? FileManager.default.removeItem(at: DataHandover.staging(for: paths))
         // Likewise the plain copies an interrupted export left.
         try? FileManager.default.removeItem(at: exportFolder)
@@ -105,6 +110,7 @@ public final class HelperService: NSObject, NSXPCListenerDelegate, HelperXPC, Lo
         supervisor.onUpdate.withLock { $0 = { [weak self] in self?.tellApps() } }
         actions.started(supervisor)
         supervisor.start()
+        if let logging = state.current.debugLogging { supervisor.updateConfiguration { $0.debugLogging = logging } }
     }
 
     /// Stops the server, with its final backup. It stays stopped.
@@ -146,11 +152,14 @@ public final class HelperService: NSObject, NSXPCListenerDelegate, HelperXPC, Lo
         connection.invalidationHandler = { [weak self] in self?.forget(id) }
         connection.interruptionHandler = { [weak self] in self?.forget(id) }
         state.withLock { $0.connections[id] = Client(connection: connection) }
+        log("CalShare connected (pid \(connection.processIdentifier))")
         connection.resume()
         return true
     }
 
-    private func forget(_ id: ObjectIdentifier) { state.withLock { _ = $0.connections.removeValue(forKey: id) } }
+    private func forget(_ id: ObjectIdentifier) {
+        if state.withLock({ $0.connections.removeValue(forKey: id) }) != nil { log("CalShare disconnected") }
+    }
 
     // MARK: HelperXPC
 
@@ -166,6 +175,8 @@ public final class HelperService: NSObject, NSXPCListenerDelegate, HelperXPC, Lo
         }
         var complete = hello
         complete.importedID = DataHandover.importedID(paths)
+        complete.debugLogging = state.current.debugLogging
+        log("Hello: \(complete.phase)\(complete.stalledSince.map { ", server not responding since \($0)" } ?? "")")
         reply((try? JSONEncoder().encode(complete)) ?? Data())
     }
 
@@ -175,8 +186,10 @@ public final class HelperService: NSObject, NSXPCListenerDelegate, HelperXPC, Lo
         do {
             guard canTakeData else { throw HelperError.refused("CalShare Helper already has data.") }
             try DataHandover.stage(name, contents: contents, digest: digest, for: paths)
+            log("Received \(name)")
             reply(nil)
         } catch {
+            log("Receiving \(name) failed: \(error)", level: .warning)
             // The app starts over; until then this mustn't fill a disk that may be full already.
             if canTakeData { try? FileManager.default.removeItem(at: DataHandover.staging(for: paths)) }
             reply(HelperError.text(for: error))
@@ -195,9 +208,19 @@ public final class HelperService: NSObject, NSXPCListenerDelegate, HelperXPC, Lo
         let caller = NSXPCConnection.current().map(ObjectIdentifier.init)
         work.async { [self] in
             var answer = HelperReply()
+            let started = DispatchTime.now().uptimeNanoseconds
+            var name = "a request that can't be read"
             do {
-                answer.value = try respond(to: JSONDecoder().decode(HelperRequest.self, from: request), from: caller)
-            } catch { answer.error = HelperError.text(for: error) }
+                let request = try JSONDecoder().decode(HelperRequest.self, from: request)
+                name = request.name
+                answer.value = try respond(to: request, from: caller)
+            } catch {
+                log("Request \(name) failed: \(error)", level: .warning)
+                answer.error = HelperError.text(for: error)
+            }
+            // The app asks for a snapshot every few seconds; those are worth a line only when slow.
+            let elapsed = (DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000
+            if elapsed > 1_000 || !["snapshot", "dashboardInFront"].contains(name) { log("Request \(name) took \(elapsed) ms", level: elapsed > 5_000 ? .warning : .debug) }
             reply((try? JSONEncoder().encode(answer)) ?? Data())
         }
     }
@@ -229,6 +252,11 @@ public final class HelperService: NSObject, NSXPCListenerDelegate, HelperXPC, Lo
         case .revealLog:
             actions.revealLog()
             return nil
+        case .debugLogging(let on):
+            state.withLock { $0.debugLogging = on }
+            actions.debugLogging(on)
+            supervisor?.updateConfiguration { $0.debugLogging = on }
+            return nil
         default: break
         }
 
@@ -237,13 +265,18 @@ public final class HelperService: NSObject, NSXPCListenerDelegate, HelperXPC, Lo
         // use up the threads the helper needs to recover.
         guard supervisor.stalledSince == nil else { throw HelperError.refused("The server isn't responding. CalShare Helper restarts itself if this lasts.") }
         switch request {
-        case .begin, .commitImport, .dashboardInFront, .revealLog: return nil
+        case .begin, .commitImport, .dashboardInFront, .revealLog, .debugLogging: return nil
         case .snapshot: return try json(supervisor.snapshot())
         case .perform(let fix):
             let done = DispatchSemaphore(value: 0)
             supervisor.perform(fix) { done.signal() }
             done.wait()
-        case .changeConfiguration(let old, let new): supervisor.updateConfiguration { $0 = (try? $0.applying(changesFrom: old, to: new)) ?? $0 }
+        case .changeConfiguration(let old, let new):
+            if old.debugLogging != new.debugLogging {
+                state.withLock { $0.debugLogging = new.debugLogging }
+                actions.debugLogging(new.debugLogging)
+            }
+            supervisor.updateConfiguration { $0 = (try? $0.applying(changesFrom: old, to: new)) ?? $0 }
         case .changePorts(let https, let http): try supervisor.changePorts(https: https, http: http)
         case .createAccount(let username, let displayName, let password):
             return try json(supervisor.createAccount(username: username, displayName: displayName, password: password))

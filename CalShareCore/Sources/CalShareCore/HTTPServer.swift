@@ -57,18 +57,19 @@ public final class HTTPServer: @unchecked Sendable, Loggable {
     public var isSecure: Bool { identity != nil }
 
     /// The requests being answered right now, and since when.
-    private let answering = Locked<[ObjectIdentifier: (since: Date, request: String)]>([:])
+    private let answering = Locked<[ObjectIdentifier: (since: Date, uptime: UInt64, request: String)]>([:])
 
     /// Requests that have been waiting for an answer longer than `interval`. One that never
     /// finishes is never logged either, so this is the only place it shows.
     func overdueRequests(after interval: TimeInterval) -> [(since: Date, request: String)] {
-        let limit = Date().addingTimeInterval(-interval)
-        return answering.current.values.filter { $0.since < limit }
+        // Uptime, so that the Mac sleeping meanwhile doesn't count.
+        let now = DispatchTime.now().uptimeNanoseconds
+        return answering.current.values.filter { Double(now &- $0.uptime) / 1e9 > interval }.map { ($0.since, $0.request) }
     }
 
     fileprivate func answer(_ request: HTTPRequest, for connection: ConnectionHandler) -> HTTPResponse {
         let id = ObjectIdentifier(connection)
-        answering.withLock { $0[id] = (Date(), "\(request.method.clipped(to: 32)) \(request.path.clipped(to: 1_024)) from \(connection.remoteAddress)") }
+        answering.withLock { $0[id] = (Date(), DispatchTime.now().uptimeNanoseconds, "\(request.method.clipped(to: 32)) \(request.loggedPath.clipped(to: 1_024)) from \(connection.remoteAddress)") }
         defer { _ = answering.withLock { $0.removeValue(forKey: id) } }
         return handler(request)
     }
@@ -232,6 +233,13 @@ final class ConnectionHandler: @unchecked Sendable, Loggable {
     private let idleTimeout: TimeInterval
     private var idleTimer: DispatchWorkItem?
     private var closed = false
+    /// For the debug log.
+    private let isSecure: Bool
+    private let opened = DispatchTime.now().uptimeNanoseconds
+    private var isReady = false
+    private var isOwnCheck = false
+    private var requests = 0
+    private var ending: String?
     /// Set when the server closes the connection on purpose (stopping or restarting), so a
     /// response cut short by that isn't reported as a fault.
     private var closingDeliberately = false
@@ -266,6 +274,7 @@ final class ConnectionHandler: @unchecked Sendable, Loggable {
         self.server = server
         self.handler = handler
         self.idleTimeout = idleTimeout
+        self.isSecure = isSecure
         self.remoteAddress = Self.address(of: connection.endpoint)
         self.parser = HTTPRequestParser(limits: limits, remoteAddress: remoteAddress, isSecure: isSecure)
     }
@@ -285,15 +294,18 @@ final class ConnectionHandler: @unchecked Sendable, Loggable {
             guard let self else { return }
             switch state {
             case .ready:
+                self.isReady = true
                 self.resetIdleTimer()
                 self.receive()
-            case .waiting:
+            case .waiting(let error):
                 // An accepted connection never recovers from waiting; holding it only
                 // takes a slot.
+                self.ending = "\(error)"
                 self.connection.cancel()
             case .failed(let error):
                 // Reported here: once finished, the connection is let go, and its pending
                 // send's completion finds nothing to report to.
+                self.ending = "\(error)"
                 if self.current != nil { self.reportCutOff(because: "the connection failed (\(error))") }
                 self.finish()
             case .cancelled:
@@ -315,6 +327,7 @@ final class ConnectionHandler: @unchecked Sendable, Loggable {
     func close() {
         queue.async { [self] in
             closingDeliberately = true
+            ending = "the server is stopping"
             connection.cancel()
             finish()
         }
@@ -324,6 +337,12 @@ final class ConnectionHandler: @unchecked Sendable, Loggable {
         guard !closed else { return }
         closed = true
         idleTimer?.cancel()
+        // The server's own checks, several a minute, say nothing about devices.
+        if !isReady {
+            log("\(remoteAddress) didn't finish connecting\(isSecure ? " securely" : ""): \(ending ?? "it hung up")", level: .debug)
+        } else if !isOwnCheck {
+            log("Connection from \(remoteAddress) closed after \(requests) request\(requests == 1 ? "" : "s") in \(Int((DispatchTime.now().uptimeNanoseconds &- opened) / 1_000_000_000)) s\(ending.map { ": \($0)" } ?? "")", level: .debug)
+        }
         onClose?()
     }
 
@@ -332,6 +351,7 @@ final class ConnectionHandler: @unchecked Sendable, Loggable {
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             if self.sending || self.current != nil { self.reportCutOff(because: "nothing went out for \(Int(self.idleTimeout)) s") }
+            self.ending = self.isReady ? "idle" : "it took too long"
             self.connection.cancel()
         }
         idleTimer = item
@@ -382,14 +402,17 @@ final class ConnectionHandler: @unchecked Sendable, Loggable {
                 enqueue(Data("HTTP/1.1 100 Continue\r\n\r\n".utf8), summary: nil, thenClose: false)
             case .error(let status):
                 let response = HTTPResponse.text(status, HTTPResponse.reason(status))
+                log("Refused a malformed or oversized request from \(remoteAddress): \(status) \(HTTPResponse.reason(status))", level: .warning)
                 enqueue(response.serialized(keepAlive: false), summary: nil, thenClose: true)
                 return .closing
             case .request(let request):
+                requests += 1
+                if request.headers[SelfProbe.tokenHeader] != nil { isOwnCheck = true }
                 let response = server?.answer(request, for: self) ?? handler(request)
                 let keepAlive = request.keepAlive && response.status != 400
                 let client = request.headers["User-Agent"].map { ", \($0)" } ?? ""
                 enqueue(response.serialized(keepAlive: keepAlive),
-                        summary: "\(request.method.clipped(to: 32)) \(request.path.clipped(to: 1_024)) (\(remoteAddress)\(client.clipped(to: 256)))", thenClose: !keepAlive)
+                        summary: "\(request.method.clipped(to: 32)) \(request.loggedPath.clipped(to: 1_024)) (\(remoteAddress)\(client.clipped(to: 256)))", thenClose: !keepAlive)
                 if !keepAlive { return .closing }
             }
         }
@@ -462,4 +485,9 @@ final class ConnectionHandler: @unchecked Sendable, Loggable {
             log(message, level: .debug)
         }
     }
+}
+
+extension HTTPRequest {
+    /// The path as it may be shown and logged: a setup link's token lets whoever has it set up a device.
+    var loggedPath: String { path.hasPrefix("/enroll/") ? "/enroll/…" : path }
 }

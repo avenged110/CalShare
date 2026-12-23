@@ -20,7 +20,7 @@ final class ProblemNotifier: NSObject, UNUserNotificationCenterDelegate, Loggabl
     static let grace: TimeInterval = 30
 
     /// When each component's current problem began, and whether it has been announced.
-    private var problems: [String: (since: Date, notified: Bool)] = [:]
+    private var problems: [String: (since: SuspendingClock.Instant, notified: Bool)] = [:]
     private var authorizationRequested = false
     var onOpen: (() -> Void)?
     var dashboardIsInFront: (() -> Bool)?
@@ -28,6 +28,7 @@ final class ProblemNotifier: NSObject, UNUserNotificationCenterDelegate, Loggabl
     override init() {
         super.init()
         UNUserNotificationCenter.current().delegate = self
+        Self.logSettings()
     }
 
     /// Asks for permission once; macOS remembers the answer, so later calls are free.
@@ -36,7 +37,29 @@ final class ProblemNotifier: NSObject, UNUserNotificationCenterDelegate, Loggabl
         authorizationRequested = true
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in
             let message = error.map { "Authorization failed: \($0.localizedDescription)" } ?? "Authorization \(granted ? "granted" : "declined")"
-            Task { @MainActor in Self.log(message) }
+            Self.log(message)
+            Self.logSettings()
+        }
+    }
+
+    /// Posting succeeds even when macOS then shows nothing, so what it allows is logged as well.
+    nonisolated private static func logSettings() {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            func name(_ setting: UNNotificationSetting) -> String { setting == .enabled ? "on" : setting == .disabled ? "off" : "not supported" }
+            let status = switch settings.authorizationStatus {
+            case .notDetermined: "not asked yet"
+            case .denied: "denied"
+            case .authorized: "allowed"
+            default: "status \(settings.authorizationStatus.rawValue)"
+            }
+            log("Notifications: \(status); alerts \(name(settings.alertSetting)), sounds \(name(settings.soundSetting)), Notification Center \(name(settings.notificationCenterSetting))")
+        }
+    }
+
+    nonisolated private static func add(_ content: UNNotificationContent, as id: String) {
+        let title = content.title
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { error in
+            if let error { log("Couldn't post “\(title)”: \(error)", level: .warning) } else { log("Posted “\(title)” (\(id))") }
         }
     }
 
@@ -49,13 +72,15 @@ final class ProblemNotifier: NSObject, UNUserNotificationCenterDelegate, Loggabl
             problems = [:]
             return
         }
-        let now = Date()
+        // Counts only while the Mac is awake: what lasted through a night's sleep, such as having
+        // no network, is usually over a moment after waking.
+        let now = SuspendingClock.now
         // The stall is posted straight from the watchdog (`postStall`), not from here.
         let failing = Dictionary(uniqueKeysWithValues: health.filter { $0.state >= HealthState.warning }.map { ($0.id, $0) })
         problems = problems.filter { failing[$0.key] != nil }
         for (id, item) in failing {
             var problem = problems[id] ?? (now, false)
-            if !problem.notified, now.timeIntervalSince(problem.since) >= Self.grace {
+            if !problem.notified, now - problem.since >= .seconds(Self.grace) {
                 post(item)
                 problem.notified = true
             }
@@ -76,7 +101,7 @@ final class ProblemNotifier: NSObject, UNUserNotificationCenterDelegate, Loggabl
         content.title = "CalShare Helper Isn't Responding"
         content.body = "Devices may not be able to sync, and restarting it didn't help. Restarting this Mac may fix it."
         content.sound = .default
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: stallID, content: content, trigger: nil))
+        add(content, as: stallID)
     }
 
     /// Posted before the server starts, so whether notifications are wanted isn't known yet
@@ -88,7 +113,7 @@ final class ProblemNotifier: NSObject, UNUserNotificationCenterDelegate, Loggabl
         content.title = "CalShare Helper Keeps Quitting"
         content.body = "Devices can't sync while it isn't running. It will keep trying to start again."
         content.sound = .default
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "problem.crashes", content: content, trigger: nil))
+        Self.add(content, as: "problem.crashes")
     }
 
     nonisolated static func withdrawStall() {
@@ -103,13 +128,7 @@ final class ProblemNotifier: NSObject, UNUserNotificationCenterDelegate, Loggabl
         content.body = body
         content.sound = item.state == .error ? .default : nil
         // One notification per component: a newer one replaces the older.
-        let request = UNNotificationRequest(identifier: "problem.\(item.id)", content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request) { error in
-            guard let error else { return }
-            let message = "Couldn't post: \(error.localizedDescription)"
-            Task { @MainActor in Self.log(message, level: .warning) }
-        }
-        log("Posted: \(item.title) — \(item.summary)")
+        Self.add(content, as: "problem.\(item.id)")
     }
 
     /// A notification says what is wrong and what it means for the devices, briefly. The
@@ -170,10 +189,13 @@ final class ProblemNotifier: NSObject, UNUserNotificationCenterDelegate, Loggabl
     /// While the dashboard is in front, it already shows the problem.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async
         -> UNNotificationPresentationOptions {
-        await MainActor.run { dashboardIsInFront?() ?? false } ? [] : [.banner, .list, .sound]
+        let isInFront = await MainActor.run { dashboardIsInFront?() ?? false }
+        if isInFront { Self.log("Not shown, as the dashboard is in front: “\(notification.request.content.title)”") }
+        return isInFront ? [] : [.banner, .list, .sound]
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        Self.log("The user opened “\(response.notification.request.content.title)”")
         await MainActor.run { onOpen?() }
     }
 }

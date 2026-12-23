@@ -74,6 +74,8 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
 
     public func handle(_ request: HTTPRequest) -> HTTPResponse {
         let started = Date()
+        // Stands still while the Mac sleeps, and doesn't follow the clock when it's set.
+        let uptime = DispatchTime.now().uptimeNanoseconds
         var authenticatedUser: String?
         var response: HTTPResponse
         do {
@@ -94,7 +96,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             response = .text(500, "Internal error")
         }
         if request.method == "HEAD" { response.omitBody = true }
-        let elapsed = Int(Date().timeIntervalSince(started) * 1000)
+        let elapsed = Int((DispatchTime.now().uptimeNanoseconds &- uptime) / 1_000_000)
         let userAgent = request.headers["User-Agent"] ?? ""
         // Clipped: a header can be tens of thousands of characters, and the list keeps hundreds.
         let entry = RequestLogEntry(date: started, method: request.method.clipped(to: 32), path: request.path.clipped(to: 1_024), status: response.status,
@@ -106,7 +108,9 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         // Computed, so neither is made unless the message is logged.
         var depth: String { request.headers["Depth"].map { ", Depth \($0)" } ?? "" }
         var size: String { response.body.isEmpty ? "" : ", \(ByteCountFormatter.string(fromByteCount: Int64(response.body.count), countStyle: .file))" }
-        log("\(request.method) \(request.path) → \(response.status) (\(elapsed) ms\(depth)\(size), \(authenticatedUser ?? "-"), \(userAgent))", level: .debug)
+        // Why it was refused. Not for a missing sign-in, which starts every connection.
+        var reason: String { response.status >= 400 && response.status != 401 ? ": \(String(decoding: response.body.prefix(400), as: UTF8.self))" : "" }
+        log("\(request.method) \(request.path) → \(response.status) (\(elapsed) ms\(depth)\(size), \(request.body.count) B received, \(authenticatedUser ?? "-"), \(request.remoteAddress), \(userAgent))\(reason)", level: .debug)
         if let user = authenticatedUser { recordClient(user: user, userAgent: userAgent, address: request.remoteAddress) }
         onRequest.current?(entry)
         return response
@@ -1365,6 +1369,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         } else {
             guard let since = tokenCounter(tokenText, for: collection),
                   let changes = try store.changes(collectionID: collection.id, since: since) else {
+                log("Sync of \(user.username)/\(collection.uri): its token \(tokenText.clipped(to: 200)) is no longer valid, so the device starts over (now \(syncToken(collection)))")
                 throw DAVError.precondition(403, QName(NS.dav, "valid-sync-token"), nil)
             }
             newToken = changes.newToken
@@ -1378,6 +1383,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         }
         var updatedCollection = collection
         updatedCollection.syncToken = newToken
+        log("Sync of \(user.username)/\(collection.uri) from \(tokenText.isEmpty ? "the start" : tokenText.dropFirst(Self.syncTokenPrefix.count).description) to \(newToken): \(present.count) sent, \(gone.count) deleted", level: .debug)
         return multistatus { writer in
             for resource in present {
                 writeResponse(&writer, node: .object(user, collection, resource.uri, resource), request: request, context: context)

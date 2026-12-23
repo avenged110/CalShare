@@ -45,11 +45,14 @@ final class HelperManager: Loggable {
     @ObservationIgnored private var handoverChecked = false
     /// Registering again drops every device's connection for a moment, so if it doesn't help it
     /// isn't done over and over.
-    @ObservationIgnored private var nextRepair = Date.distantPast
-    @ObservationIgnored private var lastRepair = Date.distantPast
+    /// On a clock that nobody can set back, or a wrong date could hold this off for years.
+    @ObservationIgnored private var nextRepair: ContinuousClock.Instant?
+    @ObservationIgnored private var lastRepair: ContinuousClock.Instant?
     @ObservationIgnored private var repairs = 0
     /// A handover that failed copied everything, perhaps onto a full disk, so it waits as well.
-    @ObservationIgnored private var nextHandover = Date.distantPast
+    @ObservationIgnored private var nextHandover: ContinuousClock.Instant?
+    /// For the debug log.
+    @ObservationIgnored private var lastStatus: SMAppService.Status?
     /// Set once CalShare removes the helper as it quits, so that nothing registers it again.
     @ObservationIgnored private var isLeaving = false
     /// The helper this copy came with, read at launch: after an update, the one on disk is newer,
@@ -105,7 +108,7 @@ final class HelperManager: Loggable {
         guard isSignedCorrectly else {
             return set(.failed("This copy of CalShare wasn't signed correctly. Install it again."))
         }
-        switch await Self.status() {
+        switch await status() {
         case .requiresApproval: return set(.needsApproval)
         case .enabled:
             // Patiently: at login everything is slow, and a helper that's only slow is better
@@ -139,12 +142,12 @@ final class HelperManager: Loggable {
     /// At once the first time, then after longer and longer waits, until ten minutes go by
     /// without one.
     private func mayRepair() -> Bool {
-        let now = Date()
-        guard now >= nextRepair else { return false }
-        if now.timeIntervalSince(lastRepair) > 600 { repairs = 0 }
+        let now = ContinuousClock.now
+        if let nextRepair, now < nextRepair { return false }
+        if let lastRepair, now - lastRepair > .seconds(600) { repairs = 0 }
         repairs += 1
         lastRepair = now
-        nextRepair = now.addingTimeInterval(min(600, 15 * pow(2, Double(min(repairs, 6)))))
+        nextRepair = now + .seconds(min(600, 15 * pow(2, Double(min(repairs, 6)))))
         return true
     }
 
@@ -155,6 +158,7 @@ final class HelperManager: Loggable {
         while attempt < timeouts.count, !isLeaving {
             do {
                 let hello = try await connection.hello(timeout: timeouts[attempt])
+                log("The helper says: \(hello.phase), \(hello.uniqueID == expected ? "this copy's" : "from another copy")\(hello.path.map { ", at \($0)" } ?? "")\(hello.stalledSince.map { ", server not responding since \($0)" } ?? "")")
                 if hello.opensOverview { onShowOverview?() }
                 if hello.phase == .starting, hello.uniqueID == expected, starting < 100 {
                     starting += 1
@@ -182,6 +186,7 @@ final class HelperManager: Loggable {
         case .failed, .dataMissing, .paused, .otherCopy: break
         default: set(.starting)
         }
+        log("Registering CalShare Helper\(again ? " again" : "")")
         guard Self.isOnDisk else { return set(.failed("CalShare was moved or deleted while it was open. Quit it, then open it again.")) }
         connection.close()
         if again {
@@ -196,7 +201,7 @@ final class HelperManager: Loggable {
                 reason = error.localizedDescription
                 log("Registering failed (\(attempt)): \(error)", level: .warning)
             }
-            switch await Self.status() {
+            switch await status() {
             case .requiresApproval: return set(.needsApproval)
             case .enabled:
                 switch await greet(timeouts: [5, 5, 5, 10, 15]) {
@@ -212,13 +217,14 @@ final class HelperManager: Loggable {
 
     private func accept(_ hello: HelperHello) async {
         stalledSince = hello.stalledSince
+        if hello.debugLogging != Preferences.loggingEnabled { await matchDebugLogging() }
         if case .paused(let until) = hello.phase { return set(.paused(until: until)) }
         guard hello.phase != .starting else { return set(.failed("It's taking long to start.")) }
         if hello.phase == .awaitingData, Preferences.helperHasServed, !DataHandover.holdsData(.standard) { return set(.dataMissing) }
         // Also when it's serving already: an earlier handover may have been cut short.
         // With another copy open, that waits: nothing the server needs depends on it.
         if hello.phase == .awaitingData || (!handoverChecked && !Self.anotherCopyIsOpen) {
-            if hello.phase == .awaitingData, Date() < nextHandover, case .failed = state { return }
+            if hello.phase == .awaitingData, let nextHandover, ContinuousClock.now < nextHandover, case .failed = state { return }
             do {
                 // An older version that's still open would go on changing its data.
                 guard !Self.anotherCopyIsOpen else { return set(.otherCopy(isOpen: true)) }
@@ -231,7 +237,7 @@ final class HelperManager: Loggable {
                 log("Handing over the data failed: \(error)", level: .error)
                 let reason = HelperError.text(for: error)
                 if hello.phase == .awaitingData {
-                    nextHandover = Date().addingTimeInterval(60)
+                    nextHandover = .now + .seconds(60)
                     return set(.failed("Your data couldn't be moved to it, and is unchanged where it was. \(reason)"))
                 }
                 // The server has its data; only tidying up failed, and is tried at the next launch.
@@ -245,10 +251,16 @@ final class HelperManager: Loggable {
     /// Lets the server start with nothing, after its data went missing.
     func startOver() { Preferences.helperHasServed = false }
 
+    /// The app's setting is the one that counts; the helper has to be told, as it can't read it.
+    /// If it can't be reached, it's told at the next hello.
+    func matchDebugLogging() async {
+        do { try await connection.setDebugLogging(Preferences.loggingEnabled) } catch { log("Couldn't pass on the debug logging setting: \(error)", level: .warning) }
+    }
+
     /// The user asked, so nothing waits for its turn.
     func tryAgain() async {
-        nextRepair = .distantPast
-        nextHandover = .distantPast
+        nextRepair = nil
+        nextHandover = nil
         await ensureRunning()
     }
 
@@ -257,6 +269,7 @@ final class HelperManager: Loggable {
     // MARK: Turning it off
 
     func setEnabled(_ enabled: Bool) async {
+        log("The user turned the helper \(enabled ? "on" : "off")")
         Preferences.helperEnabled = enabled
         if enabled { return await tryAgain() }
         // Ends a wait for an answer that would hold this up.
@@ -294,6 +307,30 @@ final class HelperManager: Loggable {
 
     private static var anotherCopyIsOpen: Bool {
         NSRunningApplication.runningApplications(withBundleIdentifier: identity.app).contains { $0 != .current }
+    }
+
+    private func status() async -> SMAppService.Status {
+        let status = await Self.status()
+        if status != lastStatus { log("macOS says the helper is \(Self.name(status))") }
+        lastStatus = status
+        return status
+    }
+
+    nonisolated static func name(_ status: SMAppService.Status) -> String {
+        switch status {
+        case .notRegistered: "not registered"
+        case .enabled: "enabled"
+        case .requiresApproval: "not allowed in Login Items"
+        case .notFound: "not found"
+        @unknown default: "in state \(status.rawValue)"
+        }
+    }
+
+    /// Where the helper keeps its debug log, in a container only it can read. Real home folder:
+    /// inside the sandbox, the usual ways of asking give CalShare's own container.
+    static var logURL: URL {
+        let home = unsafe getpwuid(getuid()).flatMap { unsafe String(cString: $0.pointee.pw_dir) } ?? "/Users/\(NSUserName())"
+        return URL(fileURLWithPath: "\(home)/Library/Containers/\(identity.helper)/Data/Library/Application Support/CalShare Helper.log")
     }
 
     /// Asked off the main thread: it's a round trip to another process.

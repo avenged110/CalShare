@@ -20,6 +20,11 @@ public struct NetworkSnapshot: Sendable, Codable, Equatable {
 
     public var bonjourHostName: String { localHostName.isEmpty ? "" : "\(localHostName).local" }
 
+    /// For the debug log.
+    var summary: String {
+        "“\(computerName)”, \(bonjourHostName.isEmpty ? "no .local name" : bonjourHostName), " + (addresses.isEmpty ? "no addresses" : addresses.map { "\($0.interface) \($0.address)" }.joined(separator: ", "))
+    }
+
     /// Addresses that belong in the certificate and are worth showing: private LAN ranges,
     /// Tailscale's CGNAT range, and global addresses. Link-local IPv6 is excluded.
     public var usableAddresses: [InterfaceAddress] { addresses.filter { $0.isUsable } }
@@ -112,7 +117,9 @@ public enum NetworkEnvironment {
 
 /// Watches for network changes (new Wi-Fi, address changes, interface up/down) and reports
 /// them, debounced, so certificates and advertisements can follow.
-public final class NetworkWatcher: @unchecked Sendable {
+public final class NetworkWatcher: @unchecked Sendable, Loggable {
+    public static let logTag = "[Network]"
+
     private let monitor = NWPathMonitor()
     private let queue = DispatchQueue(label: "CalShare.NetworkWatcher")
     private var pending: DispatchWorkItem?
@@ -120,7 +127,11 @@ public final class NetworkWatcher: @unchecked Sendable {
 
     public init(onChange: @escaping @Sendable () -> Void) {
         self.onChange = onChange
-        monitor.pathUpdateHandler = { [weak self] _ in self?.schedule() }
+        monitor.pathUpdateHandler = { [weak self] path in
+            Self.log("Path: \(path.status)\(path.status == .satisfied ? "" : " (\(path.unsatisfiedReason))"), over \(path.availableInterfaces.map(\.name).joined(separator: ", "))"
+                + "\(path.isExpensive ? ", expensive" : "")\(path.isConstrained ? ", constrained" : "")")
+            self?.schedule()
+        }
     }
 
     public func start() { monitor.start(queue: queue) }
@@ -219,7 +230,7 @@ public final class NetworkWatcher: @unchecked Sendable {
             log("Advertised \(name)")
         } else {
             status.withLock { $0.error = "Bonjour reported error \(errorCode)." }
-            log("Registration error \(errorCode)", level: .warning)
+            log("Registration error \(errorCode)\(errorCode == DNSServiceErrorType(kDNSServiceErr_PolicyDenied) ? " (not allowed: local network access may be turned off for CalShare Helper)" : "")", level: .warning)
         }
         onStatusChange.current?()
     }

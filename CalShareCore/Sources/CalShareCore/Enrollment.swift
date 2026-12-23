@@ -64,7 +64,7 @@ public final class EnrollmentHandler: @unchecked Sendable, Loggable {
         }
         var response = route(request)
         if request.method == "HEAD" { response.omitBody = true }
-        log("\(request.method) \(request.path.hasPrefix("/enroll/") ? "/enroll/…" : request.path) → \(response.status) from \(request.remoteAddress)", level: .debug)
+        log("\(request.method) \(request.loggedPath) → \(response.status) from \(request.remoteAddress)", level: .debug)
         return response
     }
 
