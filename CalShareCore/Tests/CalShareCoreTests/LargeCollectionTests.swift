@@ -262,6 +262,25 @@ import Testing
         #expect(failures.current.isEmpty)
     }
 
+    /// Anything that arrives puts the idle timeout off, every time; silence ends the connection.
+    @Test func activityPutsOffTheIdleTimeout() async throws {
+        let server = HTTPServer(name: "Idle", port: 0, identity: nil) { _ in .text(200, "ok") }
+        server.idleTimeout = 1
+        server.start()
+        defer { server.stop() }
+        let client = SlowClient(port: try await Self.readyPort(server), tls: false)
+        try await client.start()
+        client.send("GET / HTTP/1.1\r\nHost: test\r\nX-Slow: ")
+        for _ in 0..<12 {
+            try await Task.sleep(for: .milliseconds(250))
+            client.send("a")
+        }
+        #expect(server.connectionCount == 1, "three seconds of activity outlast a one-second timeout")
+        for _ in 0..<60 where server.connectionCount > 0 { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(server.connectionCount == 0)
+        client.connection.cancel()
+    }
+
     /// A client that stops reading entirely is still dropped after the idle timeout, and
     /// the cut-off is reported rather than passing silently.
     @Test func stalledReaderIsReported() async throws {

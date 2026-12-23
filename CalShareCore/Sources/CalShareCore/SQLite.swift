@@ -145,8 +145,7 @@ public struct SQLRow: Sendable {
                 var rows: [SQLRow] = []
                 // Read once per statement rather than once per row.
                 let columnCount = unsafe sqlite3_column_count(statement)
-                let names = (0..<columnCount).map { unsafe String(cString: sqlite3_column_name(statement, $0)) }
-                let columns = Dictionary(names.enumerated().map { ($1, $0) }, uniquingKeysWith: { $1 })
+                let columns = unsafe columns(of: statement, count: columnCount)
                 while true {
                     let result = unsafe sqlite3_step(statement)
                     if result == SQLITE_DONE { break }
@@ -165,7 +164,7 @@ public struct SQLRow: Sendable {
         let complete = (try? lock.withLock {
             try unsafe withStatement(sql, parameters) { statement in
                 let columnCount = unsafe sqlite3_column_count(statement)
-                let columns = Dictionary((0..<columnCount).map { (unsafe String(cString: sqlite3_column_name(statement, $0)), Int($0)) }, uniquingKeysWith: { $1 })
+                let columns = unsafe columns(of: statement, count: columnCount)
                 while true {
                     let result = unsafe sqlite3_step(statement)
                     if result == SQLITE_DONE { return true }
@@ -181,7 +180,8 @@ public struct SQLRow: Sendable {
         try query(sql, parameters).first
     }
 
-    public var lastInsertRowID: Int64 { lock.withLock { unsafe sqlite3_last_insert_rowid(handle) } }
+    /// 0 once closed: SQLite doesn't promise to take a nil connection here.
+    public var lastInsertRowID: Int64 { lock.withLock { unsafe handle.map { unsafe sqlite3_last_insert_rowid($0) } ?? 0 } }
 
     /// Read and written only under `lock`.
     private var transactionDepth = 0
@@ -220,8 +220,9 @@ public struct SQLRow: Sendable {
             guard let handle = unsafe handle else { throw SQLiteError(code: SQLITE_MISUSE, message: "closed") }
             var target: OpaquePointer?
             let openResult = unsafe sqlite3_open(destination.path, &target)
-            guard openResult == SQLITE_OK, let target = unsafe target else { throw SQLiteError(code: openResult, message: "backup open failed") }
+            // SQLite hands back a connection even when opening fails, and it has to be closed too.
             defer { unsafe sqlite3_close_v2(target) }
+            guard openResult == SQLITE_OK, let target = unsafe target else { throw SQLiteError(code: openResult, message: "backup open failed") }
             guard let backup = unsafe sqlite3_backup_init(target, "main", handle, "main") else {
                 throw SQLiteError(code: unsafe sqlite3_errcode(target), message: unsafe String(cString: sqlite3_errmsg(target)))
             }
@@ -259,12 +260,19 @@ public struct SQLRow: Sendable {
                 result = unsafe sqlite3_bind_zeroblob(statement, index, 0)
             case .blob(let data):
                 result = unsafe data.withUnsafeBytes { buffer in
-                    unsafe sqlite3_bind_blob(statement, index, buffer.baseAddress, Int32(buffer.count), Self.transient)
+                    unsafe sqlite3_bind_blob(statement, index, buffer.baseAddress, Int32(clamping: buffer.count), Self.transient)
                 }
             }
             guard result == SQLITE_OK else { throw error(result) }
         }
         return try unsafe body(statement)
+    }
+
+    /// Where each column is, by name. SQLite gives no name when it's out of memory.
+    private func columns(of statement: OpaquePointer, count: Int32) -> [String: Int] {
+        Dictionary((0..<count).compactMap { index in
+            unsafe sqlite3_column_name(statement, index).map { (unsafe String(cString: $0), Int(index)) }
+        }, uniquingKeysWith: { $1 })
     }
 
     private func value(_ statement: OpaquePointer, _ index: Int32) -> SQLValue {

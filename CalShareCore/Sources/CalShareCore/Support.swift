@@ -7,6 +7,7 @@
 
 import CryptoKit
 import Foundation
+import Synchronization
 
 public enum Hashing {
     public static func sha256Hex(_ data: Data) -> String { hex(SHA256.hash(data: data)) }
@@ -167,17 +168,16 @@ public enum URLPath {
     }
 }
 
-/// A simple lock-protected box for state shared across queues.
-public final class Locked<Value>: @unchecked Sendable {
-    private var value: Value
-    private let lock = NSLock()
+/// A simple lock-protected box for state shared across queues. Only for values that are safe to
+/// hand to another thread, since `current` does just that.
+public final class Locked<Value: Sendable>: Sendable {
+    private let mutex: Mutex<Value>
 
-    public init(_ value: Value) { self.value = value }
+    public init(_ value: Value) { mutex = Mutex(value) }
 
-    public func withLock<R>(_ body: (inout Value) throws -> R) rethrows -> R {
-        lock.lock()
-        defer { lock.unlock() }
-        return try body(&value)
+    /// Never locked again by `body`: that ends the process.
+    public func withLock<R: Sendable>(_ body: (inout Value) throws -> R) rethrows -> R {
+        try mutex.withLock { try body(&$0) }
     }
 
     public var current: Value { withLock { $0 } }

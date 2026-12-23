@@ -55,6 +55,27 @@ import Testing
 }
 
 @Suite struct StorageFailureTests {
+    /// SQLite gives back a connection even when opening fails; it has to be closed, and what's
+    /// asked of a closed one has to have an answer.
+    @Test func closedAndUnopenableDatabasesAreHandled() throws {
+        let database = try SQLiteConnection(url: Fixtures.temporaryDirectory().appendingPathComponent("test.sqlite"))
+        #expect(throws: SQLiteError.self) { try database.backup(to: URL(fileURLWithPath: "/nonexistent/backup.sqlite")) }
+        try database.execute("CREATE TABLE t (a); INSERT INTO t VALUES (1)")
+        #expect(database.lastInsertRowID == 1)
+        database.close()
+        #expect(database.lastInsertRowID == 0)
+        #expect(throws: SQLiteError.self) { try database.run("INSERT INTO t VALUES (2)") }
+    }
+
+    /// Replies come on the advertiser's own queue, and can come just as it goes away.
+    @Test func anAdvertiserCanGoAwayWhileRepliesArrive() async throws {
+        for round in 0..<40 {
+            let advertiser = BonjourAdvertiser()
+            advertiser.advertise(name: "CalShare Test \(UUID().uuidString.prefix(8))", port: 9)
+            try await Task.sleep(for: .milliseconds(round * 3))
+        }
+    }
+
     /// 401 would make every device ask for its password, and count toward a lockout.
     @Test func signInDuringAStorageFailureIsUnavailableNotRefused() throws {
         let (handler, store, _) = try Fixtures.handler()

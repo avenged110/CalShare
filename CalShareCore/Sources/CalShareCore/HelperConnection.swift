@@ -51,8 +51,8 @@ public final class HelperConnection: Sendable, Loggable {
         if let existing = open.current { return existing.connection }
         let requirement = requirement()
         guard requirement != nil || !checksIdentity else { throw HelperError.untrusted }
-        return open.withLock { open in
-            if let existing = open { return existing.connection }
+        return open.withLock { open -> Open in
+            if let existing = open { return existing }
             let connection = make()
             connection.remoteObjectInterface = NSXPCInterface(with: (any HelperXPC).self)
             connection.exportedInterface = NSXPCInterface(with: (any HelperClientXPC).self)
@@ -66,9 +66,10 @@ public final class HelperConnection: Sendable, Loggable {
                 self?.callbacks.onChange()
             }
             connection.resume()
-            open = Open(connection: connection)
-            return connection
-        }
+            let new = Open(connection: connection)
+            open = new
+            return new
+        }.connection
     }
 
     public var isOpen: Bool { open.current != nil }

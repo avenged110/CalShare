@@ -255,8 +255,10 @@ extension HTTPRequestParser.Event: Equatable {
         loopback[15] = 1
         #expect(IPAddressBytes.parse("::1") == loopback)
         #expect(IPAddressBytes.parse("2001:db8::1") == Data([0x20, 0x01, 0x0d, 0xb8] + Array(repeating: 0, count: 11) + [1]))
-        for shorthand in ["127.1", "1.2.3", "0x7f.0.0.1", "1.2.3.4.5", "example.com", ""] {
-            #expect(IPAddressBytes.parse(shorthand) == nil)
+        #expect(IPAddressBytes.parse("::ffff:1.2.3.4") == Data(Array(repeating: 0, count: 10) + [0xFF, 0xFF, 1, 2, 3, 4]))
+        for shorthand in ["127.1", "1.2.3", "0x7f.0.0.1", "1.2.3.4.5", "example.com", "", "256.1.1.1", "1.2.3.", "010.0.0.1", "1.2.3.4\0",
+                          "::1\0", "fe80::1%en0", "::ffff:1.2.3", "::ffff:01.2.3.4", "1::2::3", "12345::", ":", "1:2:3:4:5:6:7:8:9", "١.٢.٣.٤"] {
+            #expect(IPAddressBytes.parse(shorthand) == nil, "\(shorthand.debugDescription)")
         }
     }
 

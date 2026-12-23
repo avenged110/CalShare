@@ -43,7 +43,7 @@ public enum NS {
     static func prefix(for namespace: String) -> String? { prefixes.first { $0.1 == namespace }?.0 }
 }
 
-public final class XMLElementNode: @unchecked Sendable {
+public final class XMLElementNode {
     public let qname: QName
     public var attributes: [String: String] = [:]
     public var children: [XMLElementNode] = []

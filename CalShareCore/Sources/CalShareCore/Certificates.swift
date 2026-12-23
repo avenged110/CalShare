@@ -301,25 +301,34 @@ public enum NameConstraints {
     }
 }
 
-/// Strict numeric addresses only. inet_pton rather than Network's IPv4Address, which also
-/// takes shorthand such as "127.1" and "0x7f.0.0.1" that no certificate or Host header
-/// should carry. IPv4 bytes are read from the structure's field; IPv6 bytes, once inet_pton
-/// has accepted the text, from Network's IPv6Address, which reads the same 16 bytes without
-/// the C union.
+/// Strict numeric addresses only. Network's IPv4Address also takes shorthand such as "127.1"
+/// and "0x7f.0.0.1" that no certificate or Host header should carry, so IPv4 is read here.
+/// inet_pton is no better: it takes leading zeros, stops at a NUL, and writes the number of the
+/// interface after a "%" into an IPv6 address.
 enum IPAddressBytes {
     static func parse(_ text: String) -> Data? {
-        var v4 = in_addr()
-        if unsafe inet_pton(AF_INET, text, &v4) == 1 {
-            // s_addr holds the address in network order.
-            let value = UInt32(bigEndian: v4.s_addr)
-            return Data([UInt8(value >> 24), UInt8(value >> 16 & 0xFF), UInt8(value >> 8 & 0xFF), UInt8(value & 0xFF)])
-        }
-        var v6 = in6_addr()
-        if unsafe inet_pton(AF_INET6, text, &v6) == 1, let address = IPv6Address(text) {
-            return address.rawValue
-        }
-        return nil
+        guard let colon = text.utf8.lastIndex(of: UInt8(ascii: ":")) else { return parseIPv4(text.utf8[...]) }
+        guard text.utf8.allSatisfy({ isDigit($0) || (UInt8(ascii: "a")...UInt8(ascii: "f")).contains($0 | 0x20) || $0 == UInt8(ascii: ":") || $0 == UInt8(ascii: ".") }) else { return nil }
+        // The last 32 bits may be written as an IPv4 address.
+        let last = text.utf8[text.utf8.index(after: colon)...]
+        if last.contains(UInt8(ascii: ".")), parseIPv4(last) == nil { return nil }
+        return IPv6Address(text)?.rawValue
     }
+
+    private static func parseIPv4(_ text: Substring.UTF8View) -> Data? {
+        let parts = text.split(separator: UInt8(ascii: "."), omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        var bytes = Data()
+        for part in parts {
+            // A leading zero means octal to some software and nothing to the rest.
+            guard (1...3).contains(part.count), part.allSatisfy(isDigit), part.count == 1 || part.first != UInt8(ascii: "0"),
+                  let byte = UInt8(Substring(part)) else { return nil }
+            bytes.append(byte)
+        }
+        return bytes
+    }
+
+    private static func isDigit(_ byte: UInt8) -> Bool { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) }
 }
 
 // MARK: - Persistence

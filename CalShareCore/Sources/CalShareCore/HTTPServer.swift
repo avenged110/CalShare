@@ -231,7 +231,9 @@ final class ConnectionHandler: @unchecked Sendable, Loggable {
     private var parser: HTTPRequestParser
     private let queue = DispatchQueue(label: "CalShare.Connection")
     private let idleTimeout: TimeInterval
-    private var idleTimer: DispatchWorkItem?
+    /// One timer, put off again and again: a canceled work item stays in memory until it would
+    /// have run, so one for every packet let a client sending tiny ones use up memory.
+    private var idleTimer: (any DispatchSourceTimer)?
     private var closed = false
     /// For the debug log.
     private let isSecure: Bool
@@ -337,6 +339,7 @@ final class ConnectionHandler: @unchecked Sendable, Loggable {
         guard !closed else { return }
         closed = true
         idleTimer?.cancel()
+        idleTimer = nil
         // The server's own checks, several a minute, say nothing about devices.
         if !isReady {
             log("\(remoteAddress) didn't finish connecting\(isSecure ? " securely" : ""): \(ending ?? "it hung up")", level: .debug)
@@ -347,16 +350,22 @@ final class ConnectionHandler: @unchecked Sendable, Loggable {
     }
 
     private func resetIdleTimer(after interval: TimeInterval? = nil) {
-        idleTimer?.cancel()
-        let item = DispatchWorkItem { [weak self] in
-            guard let self else { return }
+        guard !closed else { return }
+        let deadline = DispatchTime.now() + (interval ?? idleTimeout)
+        if let idleTimer { return idleTimer.schedule(deadline: deadline, leeway: Self.idleLeeway) }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.setEventHandler { [weak self] in
+            guard let self, !self.closed else { return }
             if self.sending || self.current != nil { self.reportCutOff(because: "nothing went out for \(Int(self.idleTimeout)) s") }
             self.ending = self.isReady ? "idle" : "it took too long"
             self.connection.cancel()
         }
-        idleTimer = item
-        queue.asyncAfter(deadline: .now() + (interval ?? idleTimeout), execute: item)
+        timer.schedule(deadline: deadline, leeway: Self.idleLeeway)
+        idleTimer = timer
+        timer.activate()
     }
+
+    private static let idleLeeway = DispatchTimeInterval.milliseconds(250)
 
     private func receive() {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 256 * 1024) { [weak self] data, _, isComplete, error in

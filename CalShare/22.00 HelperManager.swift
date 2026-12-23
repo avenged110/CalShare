@@ -326,11 +326,12 @@ final class HelperManager: Loggable {
         }
     }
 
-    /// Where the helper keeps its debug log, in a container only it can read. Real home folder:
-    /// inside the sandbox, the usual ways of asking give CalShare's own container.
+    /// Where the helper keeps its debug log, in a container only it can read. Both
+    /// containers are in the same folder, and in the sandbox the home folder is CalShare's own.
     static var logURL: URL {
-        let home = unsafe getpwuid(getuid()).flatMap { unsafe String(cString: $0.pointee.pw_dir) } ?? "/Users/\(NSUserName())"
-        return URL(fileURLWithPath: "\(home)/Library/Containers/\(identity.helper)/Data/Library/Application Support/CalShare Helper.log")
+        // …/Library/Containers/app.CalShare/Data
+        let containers = URL(fileURLWithPath: NSHomeDirectory()).deletingLastPathComponent().deletingLastPathComponent()
+        return containers.appendingPathComponent("\(identity.helper)/Data/Library/Application Support/CalShare Helper.log")
     }
 
     /// Asked off the main thread: it's a round trip to another process.

@@ -342,9 +342,9 @@ struct MainWindowConfigurator: NSViewRepresentable {
                 // resize that finds a toolbar is the moment to put the window back, before
                 // it's first drawn.
                 coordinator.toolbarObservation = NotificationCenter.default.addObserver(
-                    forName: NSWindow.didResizeNotification, object: window, queue: nil) { [weak window] _ in
+                    forName: NSWindow.didResizeNotification, object: window, queue: nil) { [weak window, weak coordinator] _ in
                     MainActor.assumeIsolated {
-                        if let window, window.toolbar != nil { configure(window, coordinator) }
+                        if let window, let coordinator, window.toolbar != nil { configure(window, coordinator) }
                     }
                 }
             }

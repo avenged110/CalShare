@@ -144,7 +144,7 @@ struct ThisMacCard: View {
 }
 
 /// A setup link and its QR code, made together off the main thread.
-struct EnrollmentCode: @unchecked Sendable {
+struct EnrollmentCode: Sendable {
     let url: URL
     let issued: Date
     /// Immutable once made, so safe to hand across threads.

@@ -37,7 +37,7 @@ public enum Diagnostics: Loggable {
         log("=== \(Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? process.processName) \(version), pid \(getpid()), parent \(getppid()) ===")
         log("macOS \(process.operatingSystemVersionString); \(text("hw.model")), \(architecture), \(process.processorCount) cores, "
             + "\(ByteCountFormatter.string(fromByteCount: Int64(clamping: process.physicalMemory), countStyle: .memory)) memory")
-        log("Mac started \(bootTime.map { "\($0.formatted(.iso8601)), \(duration(Date().timeIntervalSince($0))) ago" } ?? "at an unknown time"); "
+        log("Mac started \(bootTime.formatted(.iso8601)), \(duration(Date().timeIntervalSince(bootTime))) ago; "
             + "awake for \(duration(process.systemUptime)) since; time zone \(TimeZone.current.identifier), locale \(Locale.current.identifier)")
         log("Runs from \(Bundle.main.bundlePath)\(quarantine.map { "; quarantined (\($0))" } ?? "")\(Bundle.main.bundlePath.contains("/AppTranslocation/") ? "; translocated" : "")")
         log("Signature \(CodeIdentity.own.map { String(CodeIdentity.hex($0).prefix(12)) } ?? "unreadable"), signed by \(CodeIdentity.signer ?? "nobody (ad hoc)"); "
@@ -47,11 +47,9 @@ public enum Diagnostics: Loggable {
 
     /// How this process is doing, for noticing a leak or a slow decline.
     public static var vitals: String {
-        var usage = rusage()
-        let gotUsage = unsafe getrusage(RUSAGE_SELF, &usage) == 0
-        let processor = gotUsage ? Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) : 0
+        let processor = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) / 1_000_000_000
         return "\(footprint.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .memory) } ?? "?") memory, "
-            + "\(openFiles) open files, \(Int(processor)) s processor time"
+            + "\(openFiles) open files, \(processor) s processor time"
     }
 
     /// Connections count as well. The sandbox doesn't allow listing /dev/fd.
@@ -85,16 +83,12 @@ public enum Diagnostics: Loggable {
         #if arch(arm64)
         return "arm64"
         #else
-        var translated: Int32 = 0, size = MemoryLayout<Int32>.size
-        return unsafe sysctlbyname("sysctl.proc_translated", &translated, &size, nil, 0) == 0 && translated == 1 ? "x86_64 (Rosetta)" : "x86_64"
+        return "x86_64"
         #endif
     }
 
-    private static var bootTime: Date? {
-        var time = timeval(), size = MemoryLayout<timeval>.size
-        guard unsafe sysctlbyname("kern.boottime", &time, &size, nil, 0) == 0 else { return nil }
-        return Date(timeIntervalSince1970: Double(time.tv_sec))
-    }
+    /// From a clock that starts with the Mac and, unlike uptime, goes on while it sleeps.
+    private static var bootTime: Date { Date(timeIntervalSinceNow: -Double(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1_000_000_000) }
 
     /// What macOS marked a downloaded copy with, if it did.
     public static var quarantine: String? {
@@ -180,7 +174,7 @@ public enum Diagnostics: Loggable {
     // MARK: Health
 
     /// Which components' states were logged last, so that only changes are.
-    public struct HealthChanges: Loggable {
+    public struct HealthChanges: Sendable, Loggable {
         public static let logTag = "[Health]"
         private var last: [String: (state: HealthState, summary: String)] = [:]
         public init() {}

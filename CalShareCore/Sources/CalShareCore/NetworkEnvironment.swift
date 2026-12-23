@@ -149,10 +149,18 @@ public final class NetworkWatcher: @unchecked Sendable, Loggable {
 ///
 /// The registrations deliver their replies on `queue`, and every registration and
 /// deallocation happens on that queue too: once a reference is deallocated there, no reply
-/// for it can still be running or arrive later. The C callback gets this object unretained,
-/// which that guarantee (and `deinit`, which deallocates whatever is left) keeps valid.
+/// for it can still be running or arrive later. The C callback gets `target` unretained, which
+/// that guarantee (and `deinit`, which deallocates whatever is left) keeps valid. It isn't given
+/// this object, since a reply can come while `deinit` waits for `queue`, and an object that's
+/// going away mustn't be retained again: the weak reference in `target` is nil by then.
 @safe public final class BonjourAdvertiser: @unchecked Sendable, Loggable {
     public static let logTag = "[Bonjour]"
+
+    private final class Target: Sendable {
+        let advertiser = Locked(Weak())
+        struct Weak: Sendable { weak var advertiser: BonjourAdvertiser? }
+    }
+    private let target = Target()
 
     /// Touched only on `queue`.
     private var references: [DNSServiceRef] = unsafe []
@@ -166,6 +174,7 @@ public final class NetworkWatcher: @unchecked Sendable, Loggable {
 
     public init() {
         queue.setSpecific(key: queueKey, value: ())
+        target.advertiser.withLock { $0.advertiser = self }
     }
 
     deinit {
@@ -187,7 +196,7 @@ public final class NetworkWatcher: @unchecked Sendable, Loggable {
             var failures: [String] = []
             for type in ["_caldavs._tcp", "_carddavs._tcp"] {
                 var reference: DNSServiceRef?
-                let context = unsafe Unmanaged.passUnretained(self).toOpaque()
+                let context = unsafe Unmanaged.passUnretained(target).toOpaque()
                 let result = unsafe txt.withUnsafeBytes { buffer in
                     unsafe DNSServiceRegister(&reference, 0, 0, name, type, nil, nil, port.bigEndian,
                                               UInt16(buffer.count), buffer.baseAddress, Self.callback, context)
@@ -237,7 +246,8 @@ public final class NetworkWatcher: @unchecked Sendable, Loggable {
 
     private static let callback: DNSServiceRegisterReply = { _, _, errorCode, name, type, _, context in
         guard let context = unsafe context else { return }
-        let advertiser = unsafe Unmanaged<BonjourAdvertiser>.fromOpaque(context).takeUnretainedValue()
+        let target = unsafe Unmanaged<Target>.fromOpaque(context).takeUnretainedValue()
+        guard let advertiser = target.advertiser.current.advertiser else { return }
         let label = unsafe "\(name.map { unsafe String(cString: $0) } ?? "") \(type.map { unsafe String(cString: $0) } ?? "")"
         advertiser.registered(errorCode, name: label)
     }
