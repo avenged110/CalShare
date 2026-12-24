@@ -99,11 +99,10 @@ struct VerifyDataSheet: View {
         if running {
             Text("Reading every calendar and address book the way a device does…")
         } else if let report {
-            let items = "\(report.itemCount) item\(report.itemCount == 1 ? "" : "s") in \(report.results.count) collection\(report.results.count == 1 ? "" : "s")"
             if report.isClean {
-                Text("Everything checks out: \(items), each listed, synced, and fetched exactly as stored.")
+                Text("Everything checks out: \(report.scope), each listed, synced, and fetched exactly as stored.")
             } else {
-                Text("Found \(report.problemCount) problem\(report.problemCount == 1 ? "" : "s") in \(items).")
+                Text("Found \(counted(report.problemCount, "problem")) in \(report.scope).")
             }
         } else {
             Text("Verify Data couldn't finish.")
@@ -140,7 +139,7 @@ private struct ResultRow: View {
                 Text(result.name).lineLimit(1)
                 Text(result.isRemindersList ? "Reminders list" : result.kind == .calendar ? "Calendar" : "Address book").foregroundStyle(.tertiary)
                 Spacer()
-                Text("\(result.stored) item\(result.stored == 1 ? "" : "s")").monospacedDigit().foregroundStyle(.secondary)
+                Text(counted(result.stored, "item")).monospacedDigit().foregroundStyle(.secondary)
             }
             // The first few, by position: a systematic fault can produce thousands of lines,
             // and two can read alike.

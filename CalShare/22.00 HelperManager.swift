@@ -20,8 +20,6 @@ final class HelperManager: Loggable {
         case starting, running
         /// It crashed several times and waits until then.
         case paused(until: Date)
-        /// Turned off in CalShare's own settings.
-        case turnedOff
         /// Turned off in System Settings.
         case needsApproval
         /// CalShare was updated while it was open, and the helper is already the new one.
@@ -55,7 +53,7 @@ final class HelperManager: Loggable {
     @ObservationIgnored private var nextHandover: ContinuousClock.Instant?
     /// For the debug log.
     @ObservationIgnored private var lastStatus: SMAppService.Status?
-    /// Set once CalShare removes the helper as it quits, so that nothing registers it again.
+    /// Set while CalShare removes the helper, and once it has, so that nothing registers it again.
     @ObservationIgnored private var isLeaving = false
     /// The helper this copy came with, read at launch: after an update, the one on disk is newer,
     /// and may not understand this copy.
@@ -101,7 +99,6 @@ final class HelperManager: Loggable {
 
     private func check() async {
         guard !isLeaving else { return }
-        guard Preferences.helperEnabled else { return set(.turnedOff) }
         // macOS runs a quarantined application from a random, temporary place until it's moved,
         // and a login agent registered from there is gone at the next launch.
         guard !Bundle.main.bundlePath.contains("/AppTranslocation/") else {
@@ -197,8 +194,8 @@ final class HelperManager: Loggable {
         var reason = "macOS didn't start it."
         // Right after unregistering, this can fail for a moment.
         for attempt in 1...8 {
-            // Turned off meanwhile.
-            guard Preferences.helperEnabled, !isLeaving else { return set(.turnedOff) }
+            // Removed meanwhile.
+            guard !isLeaving else { return }
             do { try await Task.detached { try Self.service.register() }.value } catch {
                 reason = error.localizedDescription
                 log("Registering failed (\(attempt)): \(error)", level: .warning)
@@ -269,35 +266,34 @@ final class HelperManager: Loggable {
 
     func noteAnswer() { if stalledSince != nil { stalledSince = nil } }
 
-    // MARK: Turning it off
+    // MARK: Removing it
 
-    func setEnabled(_ enabled: Bool) async {
-        log("The user turned the helper \(enabled ? "on" : "off")")
-        Preferences.helperEnabled = enabled
-        if enabled { return await tryAgain() }
-        // Ends a wait for an answer that would hold this up.
-        connection.close()
-        if let working { await working.value }
-        // Turned on again meanwhile.
-        guard !Preferences.helperEnabled else { return }
-        await unregister()
-        guard !Preferences.helperEnabled else { return await tryAgain() }
-        set(.turnedOff)
-    }
-
-    /// Turns the helper off as CalShare quits, until it's opened again.
-    func leave() async {
+    /// Removes the helper until CalShare is opened again. launchd ends it, which stops the server
+    /// and backs up first. Its data stays. If macOS refuses, the helper stays in use.
+    func remove() async throws {
         isLeaving = true
         // Ends a wait for an answer that would hold this up.
         connection.close()
         if let working { await working.value }
-        await unregister()
+        connection.close()
+        let status = await status()
+        guard status != .notRegistered, status != .notFound else { return }
+        do {
+            try await Self.service.unregister()
+            log("The helper was removed")
+        } catch {
+            log("Unregistering failed: \(error)", level: .error)
+            // Turned off in System Settings, or gone meanwhile, it doesn't run, and won't again.
+            guard await self.status() == .enabled else { return }
+            isLeaving = false
+            throw error
+        }
     }
 
-    /// launchd ends the helper, which stops the server and backs up first. Its data stays.
-    private func unregister() async {
-        connection.close()
-        do { try await Self.service.unregister() } catch { log("Unregistering failed: \(error)", level: .warning) }
+    /// Removes the helper as CalShare quits, which it does either way.
+    func leave() async {
+        try? await remove()
+        isLeaving = true
     }
 
     private func set(_ new: State) {
@@ -364,7 +360,7 @@ struct HelperProblem: Equatable {
     var action: Action?
     var actionTitle: String?
 
-    enum Action { case tryAgain, startOver, turnOn, openLoginItems, quit }
+    enum Action { case tryAgain, startOver, openLoginItems, quit }
 
     init?(_ state: HelperManager.State, stalledSince: Date?) {
         switch state {
@@ -377,9 +373,6 @@ struct HelperProblem: Equatable {
         case .paused(let until):
             self.init(state: .error, summary: "Keeps quitting unexpectedly",
                       detail: "Devices can't sync until it's running. It tries again at \(until.formatted(date: .omitted, time: .standard)).")
-        case .turnedOff:
-            self.init(state: .warning, summary: "Turned off",
-                      detail: "Devices can't sync while CalShare Helper is off. Your data is kept.", action: .turnOn, actionTitle: "Turn On")
         case .needsApproval:
             self.init(state: .error, summary: "Not allowed to run",
                       detail: "Devices can't sync until CalShare is turned on under “Allow in the Background” in System Settings › General › Login Items & Extensions.",

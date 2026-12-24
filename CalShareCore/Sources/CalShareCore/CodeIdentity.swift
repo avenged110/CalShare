@@ -4,7 +4,6 @@
 //
 // How CalShare and CalShare Helper recognize each other, by code signature.
 
-import CryptoKit
 import Foundation
 import Security
 
@@ -40,22 +39,18 @@ public enum CodeIdentity {
     /// locally), it must be exactly the copy at `url`. nil, when neither can be told, means
     /// to refuse.
     public static func requirement(for identifier: String, at url: URL) -> String? {
-        if let code = ownCode(), let certificates = information(code)?[kSecCodeInfoCertificates as String] as? [SecCertificate],
-           let leaf = certificates.first {
-            let digest = Insecure.SHA1.hash(data: SecCertificateCopyData(leaf) as Data)
-            return "identifier \"\(identifier)\" and certificate leaf = H\"\(hex(digest))\""
+        if let ownCertificate {
+            let digest = Hashing.sha1(SecCertificateCopyData(ownCertificate) as Data)
+            return "identifier \"\(identifier)\" and certificate leaf = H\"\(Hashing.hex(digest))\""
         }
-        return uniqueID(at: url).map { "identifier \"\(identifier)\" and cdhash H\"\(hex($0))\"" }
+        return uniqueID(at: url).map { "identifier \"\(identifier)\" and cdhash H\"\(Hashing.hex($0))\"" }
     }
 
     /// The name on the certificate this code was signed with; nil when there is none.
-    static var signer: String? {
-        guard let code = ownCode(), let certificates = information(code)?[kSecCodeInfoCertificates as String] as? [SecCertificate] else { return nil }
-        return certificates.first.flatMap { SecCertificateCopySubjectSummary($0) as String? }
-    }
+    static var signer: String? { ownCertificate.flatMap { SecCertificateCopySubjectSummary($0) as String? } }
 
-    static func hex(_ bytes: some Sequence<UInt8>) -> String {
-        bytes.map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined()
+    private static var ownCertificate: SecCertificate? {
+        ownCode().flatMap { (information($0)?[kSecCodeInfoCertificates as String] as? [SecCertificate])?.first }
     }
 
     private static func ownCode() -> SecStaticCode? {

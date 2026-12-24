@@ -40,7 +40,7 @@ public enum Diagnostics: Loggable {
         log("Mac started \(bootTime.formatted(.iso8601)), \(duration(Date().timeIntervalSince(bootTime))) ago; "
             + "awake for \(duration(process.systemUptime)) since; time zone \(TimeZone.current.identifier), locale \(Locale.current.identifier)")
         log("Runs from \(Bundle.main.bundlePath)\(quarantine.map { "; quarantined (\($0))" } ?? "")\(Bundle.main.bundlePath.contains("/AppTranslocation/") ? "; translocated" : "")")
-        log("Signature \(CodeIdentity.own.map { String(CodeIdentity.hex($0).prefix(12)) } ?? "unreadable"), signed by \(CodeIdentity.signer ?? "nobody (ad hoc)"); "
+        log("Signature \(CodeIdentity.own.map { String(Hashing.hex($0).prefix(12)) } ?? "unreadable"), signed by \(CodeIdentity.signer ?? "nobody (ad hoc)"); "
             + "sandboxed: \(CalSharePaths.isSandboxed); data in \(CalSharePaths.standard.base.path)")
         log("Low Power Mode: \(process.isLowPowerModeEnabled); thermal state: \(name(process.thermalState))")
     }

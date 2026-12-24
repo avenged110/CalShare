@@ -84,11 +84,11 @@ private struct SetupContent: View {
 /// status at the far end of their row, then the content.
 private struct DeviceCard<Glyph: View, Content: View>: View {
     let title: String
-    let status: AnyView?
+    let status: DeviceWaitIndicator?
     let glyph: Glyph
     let content: Content
 
-    init(_ title: String, status: AnyView? = nil, @ViewBuilder glyph: () -> Glyph, @ViewBuilder content: () -> Content) {
+    init(_ title: String, status: DeviceWaitIndicator? = nil, @ViewBuilder glyph: () -> Glyph, @ViewBuilder content: () -> Content) {
         self.title = title
         self.status = status
         self.glyph = glyph()
@@ -116,7 +116,7 @@ private struct DeviceCard<Glyph: View, Content: View>: View {
 }
 
 extension DeviceCard where Glyph == Image {
-    init(_ title: String, symbol: String, status: AnyView? = nil, @ViewBuilder content: () -> Content) {
+    init(_ title: String, symbol: String, status: DeviceWaitIndicator? = nil, @ViewBuilder content: () -> Content) {
         self.init(title, status: status, glyph: { Image(systemName: symbol) }, content: content)
     }
 }
@@ -127,10 +127,10 @@ struct SetupCard<Controls: View>: View {
     let title: String
     let symbol: String
     let steps: [String]
-    let status: AnyView?
+    let status: DeviceWaitIndicator?
     let controls: Controls
 
-    init(_ title: String, symbol: String, steps: [String], status: AnyView? = nil, @ViewBuilder controls: () -> Controls) {
+    init(_ title: String, symbol: String, steps: [String], status: DeviceWaitIndicator? = nil, @ViewBuilder controls: () -> Controls) {
         self.title = title
         self.symbol = symbol
         self.steps = steps
@@ -160,7 +160,7 @@ struct ThisMacCard: View {
             "Enter the password for the CalShare account “\(username)” and click “Add to This Mac”.",
             "If macOS asks, enter your Mac's login password to trust CalShare's certificate.",
             "In System Settings, which opens on its own, double-click “CalShare — \(username)”, then click “Install” and confirm the installation.",
-        ], status: status.map { AnyView($0) }) {
+        ], status: status) {
             GroupedTable {
                 HStack(alignment: .firstTextBaseline) {
                     TableLabel("Password")
@@ -245,7 +245,7 @@ struct EnrollmentLink: ViewModifier {
     /// A stand-in as long as the real address, so the address row is laid out at its final
     /// size before the link exists.
     static func placeholder(snapshot: SupervisorSnapshot, secure: Bool) -> String {
-        let host = snapshot.deviceHostname.contains(":") ? "[\(snapshot.deviceHostname)]" : snapshot.deviceHostname
+        let host = URLPath.host(snapshot.deviceHostname)
         let port = secure ? snapshot.httpsPort ?? snapshot.configuration.httpsPort : snapshot.httpPort ?? snapshot.configuration.httpPort
         return "\(secure ? "https" : "http")://\(host):\(port)/enroll/" + String(repeating: "x", count: 24)
     }
@@ -310,7 +310,7 @@ struct OtherMacCard: View {
             "Open Safari and navigate to the address below. If prompted, click “Allow” to download the profile.",
             "Open System Settings › General › Device Management and double-click “CalShare — \(username)”.",
             "Click “Install” and enter the password for the CalShare account “\(username)” each time it's requested; don't leave it blank.",
-        ], status: status.map { AnyView($0) }) {
+        ], status: status) {
             GroupedTable {
                 let command = TrustCommand.make(snapshot: model.snapshot)
                 CopyableValue(label: "Command", value: command ?? TrustCommand.placeholder, shareText: command,
@@ -332,7 +332,7 @@ struct OtherMacCard: View {
 enum TrustCommand {
     static func make(snapshot: SupervisorSnapshot) -> String? {
         guard let port = snapshot.httpPort, !snapshot.authorityFingerprint.isEmpty else { return nil }
-        let host = snapshot.deviceHostname.contains(":") ? "[\(snapshot.deviceHostname)]" : snapshot.deviceHostname
+        let host = URLPath.host(snapshot.deviceHostname)
         let hex = snapshot.authorityFingerprint.replacingOccurrences(of: ":", with: "").lowercased()
         return command(host: host, port: port, hex: hex)
     }
@@ -357,7 +357,7 @@ struct PhoneCard: View {
 
     var body: some View {
         SetupCard("iPhone or iPad", symbol: "iphone", steps: PhoneSteps.steps(username: username, hostname: model.snapshot.deviceHostname),
-                  status: status.map { AnyView($0) }) {
+                  status: status) {
             GroupedTable {
                 // The code's space is reserved; the code appears in it when it's ready.
                 ZStack {

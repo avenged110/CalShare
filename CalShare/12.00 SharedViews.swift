@@ -107,41 +107,30 @@ private struct PageColumnHost<Content: View>: NSViewRepresentable {
     }
 }
 
-/// A dashboard page: an optional introduction, then the page's content, scrolling. The
-/// page's name is in the window's toolbar, not repeated here.
+/// A dashboard page: its content, scrolling. The page's name is in the window's toolbar, not
+/// repeated here.
 struct SectionPage<Content: View>: View {
-    let introduction: String?
     let content: Content
 
-    init(_ introduction: String? = nil, @ViewBuilder content: () -> Content) {
-        self.introduction = introduction
-        self.content = content()
-    }
+    init(@ViewBuilder content: () -> Content) { self.content = content() }
 
     var body: some View {
         ColumnScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                if let introduction {
-                    Text(introduction)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                content
-            }
-            .padding(24)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 20) { content }
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
 
-/// The fixed header of a page, for the controls that apply to the whole page: an optional
+/// The fixed header of a page, for the controls that apply to the whole page: a
 /// description, then the controls. Every page's header is the same height, whatever it
 /// holds, with its content centered in it.
 struct PageHeader<Controls: View>: View {
-    let text: String?
+    let text: String
     let controls: Controls
 
-    init(_ text: String? = nil, @ViewBuilder controls: () -> Controls) {
+    init(_ text: String, @ViewBuilder controls: () -> Controls) {
         self.text = text
         self.controls = controls()
     }
@@ -151,11 +140,9 @@ struct PageHeader<Controls: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let text {
-                Text(text)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2, reservesSpace: true)
-            }
+            Text(text)
+                .foregroundStyle(.secondary)
+                .lineLimit(2, reservesSpace: true)
             controls
         }
         .padding(.horizontal, 24)
@@ -431,20 +418,6 @@ struct GlyphLabel: View {
     }
 }
 
-/// The note under a grouped table.
-struct TableFooter: View {
-    let text: String
-
-    init(_ text: String) { self.text = text }
-
-    var body: some View {
-        Text(text)
-            .font(.caption).foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 4)
-    }
-}
-
 struct Card<Header: View, Content: View>: View {
     /// A fixed height, for cards that must line up in a grid; nil fits the content.
     var height: CGFloat?
@@ -574,30 +547,26 @@ struct CopyableValue: View {
                 .opacity(ready ? 1 : 0)
         } buttons: {
             if let shareURL, ready {
-                ShareLink(item: shareURL) {
-                    Image(systemName: "square.and.arrow.up")
-                        .frame(width: CopyButton.glyphSize, height: CopyButton.glyphSize)
-                }
+                ShareLink(item: shareURL) { Self.shareGlyph }
                 .controlSize(.small)
                 .help("Share")
             } else if let shareText, ready {
-                ShareLink(item: shareText) {
-                    Image(systemName: "square.and.arrow.up")
-                        .frame(width: CopyButton.glyphSize, height: CopyButton.glyphSize)
-                }
+                ShareLink(item: shareText) { Self.shareGlyph }
                 .controlSize(.small)
                 .help("Share")
             } else if sharable || shareURL != nil {
-                Button {} label: {
-                    Image(systemName: "square.and.arrow.up")
-                        .frame(width: CopyButton.glyphSize, height: CopyButton.glyphSize)
-                }
+                Button {} label: { Self.shareGlyph }
                 .controlSize(.small)
                 .disabled(true)
             }
             CopyButton(value: value)
                 .disabled(!ready)
         }
+    }
+
+    private static var shareGlyph: some View {
+        Image(systemName: "square.and.arrow.up")
+            .frame(width: CopyButton.glyphSize, height: CopyButton.glyphSize)
     }
 }
 
@@ -801,8 +770,4 @@ enum OverallStatus {
     }
 
     static let configuring = "Configuring…"
-}
-
-extension Int64 {
-    var byteString: String { ByteCountFormatter.string(fromByteCount: self, countStyle: .file) }
 }

@@ -72,7 +72,7 @@ public final class EnrollmentHandler: @unchecked Sendable, Loggable {
         let path = request.path
         let endpoint = secureEndpoint()
         let requestedHost = Self.hostWithoutPort(request.headers["Host"]) ?? endpoint.hostname
-        let secureBase = "https://\(Self.bracketed(requestedHost)):\(endpoint.port)"
+        let secureBase = "https://\(URLPath.host(requestedHost)):\(endpoint.port)"
 
         switch path.lowercased() {
         case "/.well-known/caldav", "/.well-known/carddav", "/.well-known/caldav/", "/.well-known/carddav/", "/dav", "/dav/":
@@ -145,8 +145,6 @@ public final class EnrollmentHandler: @unchecked Sendable, Loggable {
         if let colon = host.lastIndex(of: ":") { host = String(host[host.startIndex..<colon]) }
         return ServerConfiguration.isValidHostname(host) || IPAddressBytes.parse(host) != nil ? host : nil
     }
-
-    static func bracketed(_ host: String) -> String { host.contains(":") ? "[\(host)]" : host }
 
     static func page(title: String, body: String) -> String {
         """

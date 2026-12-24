@@ -112,7 +112,7 @@ final class AppModel: Loggable {
                 self.refresh()
                 // Straight to the server: a background check, not a button press, so no
                 // button shows it as working.
-                if self.helper.isRunning { try? await self.server.perform(.checkNetworkAccess) }
+                if self.helper.isRunning, !self.isUninstalling { try? await self.server.perform(.checkNetworkAccess) }
             }
         }
         // The lists aren't kept current while nobody can see them (see `publish`).
@@ -130,7 +130,7 @@ final class AppModel: Loggable {
     /// What the app's side of the debug log starts with.
     func logState() {
         log("Launch at login: \(HelperManager.name(SMAppService.mainApp.status)); launches to \(Preferences.launchTo.rawValue); closes to the menu bar: \(Preferences.closeToMenuBar); "
-            + "helper turned \(Preferences.helperEnabled ? "on" : "off"), has served: \(Preferences.helperHasServed); older data here: \(DataHandover.holdsData(.standard)); helper: \(helper.state)")
+            + "helper has served: \(Preferences.helperHasServed); older data here: \(DataHandover.holdsData(.standard)); helper: \(helper.state)")
     }
 
     /// CalShare quits; the server runs on in CalShare Helper.
@@ -145,7 +145,7 @@ final class AppModel: Loggable {
     @ObservationIgnored private var reportedInFront = false
 
     private func reportDashboard() {
-        let inFront = NSApp.isActive && Self.dashboardWindow?.isKeyWindow == true
+        let inFront = NSApp.isActive && DockPresence.dashboard?.isKeyWindow == true
         guard inFront != reportedInFront, helper.isRunning else { return }
         reportedInFront = inFront
         Task { try? await server.setDashboardInFront(inFront) }
@@ -195,6 +195,8 @@ final class AppModel: Loggable {
 
     /// Fetches a snapshot; bursts of requests collapse into one follow-up.
     func refresh() {
+        // It would only find the helper gone, or bring it back.
+        guard !isUninstalling else { return }
         if refreshInFlight { refreshAgain = true; return }
         refreshInFlight = true
         lastFetch = .now
@@ -285,7 +287,9 @@ final class AppModel: Loggable {
     @ObservationIgnored private var listsAreBehind = false
 
     /// Whether any of the dashboard can be seen: it's open, and neither minimized nor covered.
-    private static var dashboardIsOnScreen: Bool { dashboardWindow?.occlusionState.contains(.visible) == true }
+    private static var dashboardIsOnScreen: Bool {
+        DockPresence.dashboard.map { $0.isVisible && $0.occlusionState.contains(.visible) } ?? false
+    }
 
     /// The helper's own card. The app makes it, since a helper that isn't running can't report that.
     var helperHealth: ComponentHealth {
@@ -314,7 +318,6 @@ final class AppModel: Loggable {
                 await helper.tryAgain()
                 refresh()
             }
-        case .turnOn: setHelperEnabled(true)
         case .startOver:
             present(.confirm("Start Over with an Empty Server?",
                              "You'll need to create accounts and set up each device again. Devices keep the copies they have until then.",
@@ -324,13 +327,6 @@ final class AppModel: Loggable {
             })
         case .openLoginItems: SMAppService.openSystemSettingsLoginItems()
         case .quit: NSApp.terminatePastSheets()
-        }
-    }
-
-    func setHelperEnabled(_ enabled: Bool) {
-        Task {
-            await helper.setEnabled(enabled)
-            refresh()
         }
     }
 
@@ -415,7 +411,7 @@ final class AppModel: Loggable {
     }
 
     private func showDashboardWindow() {
-        if let window = NSApp.windows.first(where: { $0.identifier?.rawValue.contains(WindowID.dashboard) == true }) {
+        if let window = DockPresence.dashboard {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
         } else if let openWindowAction {
@@ -455,6 +451,13 @@ final class AppModel: Loggable {
         }
     }
 
+    /// Returns whether it was made; if not, an alert has said why.
+    func createAccount(username: String, displayName: String, password: String) async -> Bool {
+        await run("Couldn't Create the Account") { [server] in
+            try await server.createAccount(username: username, displayName: displayName, password: password)
+        } != nil
+    }
+
     // MARK: Login item
 
     func setLoginItem(_ enabled: Bool) {
@@ -467,6 +470,42 @@ final class AppModel: Loggable {
         }
         loginItemEnabled = SMAppService.mainApp.status == .enabled
         log("Launch at login turned \(enabled ? "on" : "off"); macOS says \(HelperManager.name(SMAppService.mainApp.status))")
+    }
+
+    // MARK: Uninstalling
+
+    /// From the click that confirms it until CalShare quits, or until it fails.
+    private(set) var isUninstalling = false
+
+    /// As PTK's: asks, removes CalShare Helper and the login item, then quits, so that CalShare
+    /// can be moved to the Trash.
+    func confirmUninstall() {
+        present(.confirm("Uninstall CalShare?",
+                         "This stops the server, removes CalShare Helper, and stops CalShare from opening at login. Devices can't sync anymore, but keep their copies until the CalShare profile or account is removed from them. The server's own data and backups stay on this Mac in case you install CalShare again.",
+                         action: "Uninstall", role: .destructive) { [weak self] in
+            Task { await self?.uninstall() }
+        })
+    }
+
+    private func uninstall() async {
+        guard !isUninstalling else { return }
+        log("Uninstalling")
+        isUninstalling = true
+        do {
+            try await helper.remove()
+        } catch {
+            isUninstalling = false
+            present(.notice("Couldn't Uninstall CalShare", "macOS didn't remove CalShare Helper, so nothing was changed. \(error.localizedDescription)"))
+            return refresh()
+        }
+        if SMAppService.mainApp.status != .notRegistered {
+            do { try await SMAppService.mainApp.unregister() } catch { log("Removing the login item failed: \(error)", level: .warning) }
+        }
+        removeLeftoverProfiles()
+        log("Uninstalled")
+        present(.notice("CalShare Was Uninstalled", "CalShare Helper was removed. After CalShare quits, you can move it to the Trash.", button: "Quit") {
+            NSApp.terminatePastSheets()
+        })
     }
 
     // MARK: Devices
@@ -599,19 +638,11 @@ final class AppModel: Loggable {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "CalShare Authority.cer"
         panel.allowedContentTypes = [.x509Certificate]
-        // A sheet on the window, not an app-modal panel.
-        let write: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
+        panel.present { [weak self] url in
             do { try der.write(to: url, options: .atomic) } catch {
                 self?.present(.notice("Couldn't Save the Certificate", error.localizedDescription))
             }
         }
-        if let window = Self.dashboardWindow { panel.beginSheetModal(for: window, completionHandler: write) }
-        else { write(panel.runModal()) }
-    }
-
-    static var dashboardWindow: NSWindow? {
-        NSApp.windows.first { $0.identifier?.rawValue.contains(WindowID.dashboard) == true && $0.isVisible }
     }
 
     // MARK: Reset for Testing
@@ -658,5 +689,16 @@ final class AppModel: Loggable {
     enum ProfileError: Error, CustomStringConvertible {
         case notReady
         var description: String { "The server is still starting up. Try again in a moment." }
+    }
+}
+
+extension NSSavePanel {
+    /// Asks where, as a sheet on the dashboard rather than an app-modal panel, and hands on the answer.
+    func present(then use: @escaping @MainActor (URL) -> Void) {
+        let answer: (NSApplication.ModalResponse) -> Void = { [self] response in
+            if response == .OK, let url { use(url) }
+        }
+        if let window = DockPresence.dashboard, window.isVisible { beginSheetModal(for: window, completionHandler: answer) }
+        else { answer(runModal()) }
     }
 }

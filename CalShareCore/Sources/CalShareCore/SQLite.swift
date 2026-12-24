@@ -140,40 +140,33 @@ public struct SQLRow: Sendable {
     }
 
     public func query(_ sql: String, _ parameters: [SQLValue] = []) throws -> [SQLRow] {
-        try lock.withLock {
-            try unsafe withStatement(sql, parameters) { statement in
-                var rows: [SQLRow] = []
-                // Read once per statement rather than once per row.
-                let columnCount = unsafe sqlite3_column_count(statement)
-                let columns = unsafe columns(of: statement, count: columnCount)
-                while true {
-                    let result = unsafe sqlite3_step(statement)
-                    if result == SQLITE_DONE { break }
-                    guard result == SQLITE_ROW else { throw error(result) }
-                    let values = (0..<columnCount).map { unsafe value(statement, $0) }
-                    rows.append(SQLRow(columns: columns, values: values))
-                }
-                return rows
-            }
-        }
+        var rows: [SQLRow] = []
+        try read(sql, parameters, into: &rows)
+        return rows
     }
 
     /// The rows read before the first error, and whether there was none; for damaged files.
     func readUntilError(_ sql: String, _ parameters: [SQLValue] = []) -> (rows: [SQLRow], complete: Bool) {
         var rows: [SQLRow] = []
-        let complete = (try? lock.withLock {
+        let complete = (try? read(sql, parameters, into: &rows)) != nil
+        return (rows, complete)
+    }
+
+    /// Adds each row as it's read, so those before an error are there even when this throws.
+    private func read(_ sql: String, _ parameters: [SQLValue], into rows: inout [SQLRow]) throws {
+        try lock.withLock {
             try unsafe withStatement(sql, parameters) { statement in
+                // Read once per statement rather than once per row.
                 let columnCount = unsafe sqlite3_column_count(statement)
                 let columns = unsafe columns(of: statement, count: columnCount)
                 while true {
                     let result = unsafe sqlite3_step(statement)
-                    if result == SQLITE_DONE { return true }
-                    guard result == SQLITE_ROW else { return false }
+                    if result == SQLITE_DONE { return }
+                    guard result == SQLITE_ROW else { throw error(result) }
                     rows.append(SQLRow(columns: columns, values: (0..<columnCount).map { unsafe value(statement, $0) }))
                 }
             }
-        }) ?? false
-        return (rows, complete)
+        }
     }
 
     public func queryOne(_ sql: String, _ parameters: [SQLValue] = []) throws -> SQLRow? {

@@ -63,16 +63,10 @@ enum DER {
     }
 
     static func time(_ date: Date) -> Data {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "UTC")
         let year = Calendar(identifier: .gregorian).dateComponents(in: TimeZone(identifier: "UTC")!, from: date).year ?? 2026
-        if year < 2050 {
-            formatter.dateFormat = "yyMMddHHmmss'Z'"
-            return tlv(0x17, Data(formatter.string(from: date).utf8))
-        }
-        formatter.dateFormat = "yyyyMMddHHmmss'Z'"
-        return tlv(0x18, Data(formatter.string(from: date).utf8))
+        // RFC 5280 §4.1.2.5: UTCTime through 2049, GeneralizedTime from then on.
+        return year < 2050 ? tlv(0x17, Data(DateFormatter.fixed("yyMMddHHmmss'Z'").string(from: date).utf8))
+            : tlv(0x18, Data(DateFormatter.fixed("yyyyMMddHHmmss'Z'").string(from: date).utf8))
     }
 }
 
@@ -128,9 +122,21 @@ public enum CertificateBuilder {
         return bytes
     }
 
-    static func sign(tbs: Data, with key: P256.Signing.PrivateKey) throws -> Data {
-        let signature = try key.signature(for: tbs)
-        return DER.sequence([tbs, DER.sequence([DER.oid(ecdsaWithSHA256)]), DER.bitString(signature.derRepresentation)])
+    /// A version 3 certificate for `key`, signed with `signer`.
+    private static func issue(_ key: P256.Signing.PublicKey, subject: Data, issuer: Data, validity: Range<Date>,
+                              extensions: [Data], signer: P256.Signing.PrivateKey) throws -> Data {
+        let algorithm = DER.sequence([DER.oid(ecdsaWithSHA256)])
+        let tbs = DER.sequence([
+            DER.explicit(0, DER.integer(2)),
+            DER.integer(serialNumber()),
+            algorithm,
+            issuer,
+            DER.sequence([DER.time(validity.lowerBound), DER.time(validity.upperBound)]),
+            subject,
+            publicKeyInfo(key),
+            DER.explicit(3, DER.sequence(extensions)),
+        ])
+        return DER.sequence([tbs, algorithm, DER.bitString(try signer.signature(for: tbs).derRepresentation)])
     }
 
     /// A self-signed root, valid for ten years, that may only vouch for `permittedNames`
@@ -143,26 +149,16 @@ public enum CertificateBuilder {
         let subject = name(commonName: commonName, organization: organization)
         let notBefore = Date().addingTimeInterval(-3600)
         let notAfter = notBefore.addingTimeInterval(10 * 365 * 86_400)
-        let skid = keyIdentifier(key.publicKey)
-        let extensions = DER.sequence([
+        let extensions = [
             extensionField("2.5.29.19", critical: true, DER.sequence([DER.boolean(true), DER.integer(0)])),
             // keyCertSign (bit 5) and cRLSign (bit 6): 0b0000_0110 with 1 unused bit.
             extensionField("2.5.29.15", critical: true, DER.tlv(0x03, Data([0x01, 0x06]))),
-            extensionField("2.5.29.14", critical: false, DER.octetString(skid)),
+            extensionField("2.5.29.14", critical: false, DER.octetString(keyIdentifier(key.publicKey))),
             extensionField("2.5.29.30", critical: true, NameConstraints.encode(names: permittedNames)),
-        ])
-        let tbs = DER.sequence([
-            DER.explicit(0, DER.integer(2)),
-            DER.integer(serialNumber()),
-            DER.sequence([DER.oid(ecdsaWithSHA256)]),
-            subject,
-            DER.sequence([DER.time(notBefore), DER.time(notAfter)]),
-            subject,
-            publicKeyInfo(key.publicKey),
-            DER.explicit(3, extensions),
-        ])
+        ]
+        let certificate = try issue(key.publicKey, subject: subject, issuer: subject, validity: notBefore..<notAfter, extensions: extensions, signer: key)
         // `names` records the permitted names, so a later name can be checked against them.
-        return CertificateMaterial(certificateDER: try sign(tbs: tbs, with: key), privateKey: key,
+        return CertificateMaterial(certificateDER: certificate, privateKey: key,
                                    notAfter: notAfter, names: permittedNames, addresses: [])
     }
 
@@ -177,7 +173,7 @@ public enum CertificateBuilder {
         for address in addresses {
             if let bytes = IPAddressBytes.parse(address) { altNames.append(DER.tlv(0x87, bytes)) }
         }
-        let extensions = DER.sequence([
+        let extensions = [
             extensionField("2.5.29.19", critical: true, DER.sequence([])),
             // digitalSignature (bit 0): 0b1000_0000 with 7 unused bits.
             extensionField("2.5.29.15", critical: true, DER.tlv(0x03, Data([0x07, 0x80]))),
@@ -185,18 +181,11 @@ public enum CertificateBuilder {
             extensionField("2.5.29.17", critical: false, DER.sequence(altNames)),
             extensionField("2.5.29.14", critical: false, DER.octetString(keyIdentifier(key.publicKey))),
             extensionField("2.5.29.35", critical: false, DER.sequence([DER.tlv(0x80, keyIdentifier(authority.privateKey.publicKey))])),
-        ])
-        let tbs = DER.sequence([
-            DER.explicit(0, DER.integer(2)),
-            DER.integer(serialNumber()),
-            DER.sequence([DER.oid(ecdsaWithSHA256)]),
-            name(commonName: authorityName, organization: organization),
-            DER.sequence([DER.time(notBefore), DER.time(notAfter)]),
-            name(commonName: names.first ?? addresses.first ?? "CalShare", organization: organization),
-            publicKeyInfo(key.publicKey),
-            DER.explicit(3, extensions),
-        ])
-        return CertificateMaterial(certificateDER: try sign(tbs: tbs, with: authority.privateKey), privateKey: key,
+        ]
+        let certificate = try issue(key.publicKey, subject: name(commonName: names.first ?? addresses.first ?? "CalShare", organization: organization),
+                                    issuer: name(commonName: authorityName, organization: organization),
+                                    validity: notBefore..<notAfter, extensions: extensions, signer: authority.privateKey)
+        return CertificateMaterial(certificateDER: certificate, privateKey: key,
                                    notAfter: notAfter, names: names, addresses: addresses)
     }
 
@@ -217,29 +206,29 @@ public enum CertificateBuilder {
 
     /// Validates a server certificate against the authority, as a client would.
     public static func evaluate(_ server: CertificateMaterial, authority: CertificateMaterial, hostname: String) -> Bool {
-        guard let leaf = SecCertificateCreateWithData(nil, server.certificateDER as CFData),
-              let root = SecCertificateCreateWithData(nil, authority.certificateDER as CFData) else { return false }
-        var trust: SecTrust?
-        guard unsafe SecTrustCreateWithCertificates([leaf] as CFArray, SecPolicyCreateSSL(true, hostname as CFString), &trust) == errSecSuccess,
-              let trust else { return false }
+        guard let (trust, root) = trust(in: server, authority: authority, hostname: hostname, sendsAuthority: false) else { return false }
         SecTrustSetAnchorCertificates(trust, [root] as CFArray)
         SecTrustSetAnchorCertificatesOnly(trust, true)
         return SecTrustEvaluateWithError(trust, nil)
     }
-}
 
-extension CertificateBuilder {
     /// Validates a server certificate as Calendar or Contacts on this Mac would: against
     /// the system's anchors and the user's trust settings, with the authority available
     /// only as a chain certificate (the way the server sends it), never as an anchor.
     public static func evaluateWithSystemTrust(_ server: CertificateMaterial, authority: CertificateMaterial, hostname: String) -> Bool {
-        guard let leaf = SecCertificateCreateWithData(nil, server.certificateDER as CFData),
-              let root = SecCertificateCreateWithData(nil, authority.certificateDER as CFData) else { return false }
-        var trust: SecTrust?
-        guard unsafe SecTrustCreateWithCertificates([leaf, root] as CFArray, SecPolicyCreateSSL(true, hostname as CFString), &trust) == errSecSuccess,
-              let trust else { return false }
+        guard let (trust, _) = trust(in: server, authority: authority, hostname: hostname, sendsAuthority: true) else { return false }
         SecTrustSetNetworkFetchAllowed(trust, false)
         return SecTrustEvaluateWithError(trust, nil)
+    }
+
+    /// What decides whether `server` may speak for `hostname`, and the authority as macOS takes it.
+    private static func trust(in server: CertificateMaterial, authority: CertificateMaterial, hostname: String, sendsAuthority: Bool) -> (SecTrust, SecCertificate)? {
+        guard let leaf = SecCertificateCreateWithData(nil, server.certificateDER as CFData),
+              let root = SecCertificateCreateWithData(nil, authority.certificateDER as CFData) else { return nil }
+        var trust: SecTrust?
+        guard unsafe SecTrustCreateWithCertificates((sendsAuthority ? [leaf, root] : [leaf]) as CFArray, SecPolicyCreateSSL(true, hostname as CFString), &trust) == errSecSuccess,
+              let trust else { return nil }
+        return (trust, root)
     }
 }
 

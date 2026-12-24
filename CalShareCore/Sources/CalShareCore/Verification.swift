@@ -33,6 +33,8 @@ public struct VerificationReport: Sendable, Codable, Equatable {
     public var results: [CollectionResult]
     public var isClean: Bool { results.allSatisfy(\.isClean) }
     public var itemCount: Int { results.reduce(0) { $0 + $1.stored } }
+    /// "12 items in 3 collections".
+    public var scope: String { "\(counted(itemCount, "item")) in \(counted(results.count, "collection"))" }
     public var problemCount: Int { results.reduce(0) { $0 + $1.problems.count } }
 }
 
@@ -91,7 +93,7 @@ enum Verifier {
         let synced = names(syncing.keys, under: path)
         // Every item's data, in batches.
         let dataElement = isCalendar ? "c:calendar-data" : "c:address-data"
-        let namespace = isCalendar ? "urn:ietf:params:xml:ns:caldav" : "urn:ietf:params:xml:ns:carddav"
+        let namespace = collection.kind.namespace
         let multiget = isCalendar ? "c:calendar-multiget" : "c:addressbook-multiget"
         var fetched: [String: (etag: String, data: String?)] = [:]
         let hrefs = listing.keys.filter { $0 != path }.sorted()
@@ -139,7 +141,7 @@ enum Verifier {
         }
 
         return .init(id: collection.id, account: user.username,
-                     name: collection.displayName.isEmpty ? collection.uri : collection.displayName,
+                     name: collection.name,
                      kind: collection.kind, stored: stored.count, listed: listed.count, synced: synced.count,
                      fetched: fetchedNames.count, problems: problems, components: collection.components)
     }

@@ -148,7 +148,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         // what tells a full listing of a collection apart from a quick property check.
         // Computed, so neither is made unless the message is logged.
         var depth: String { request.headers["Depth"].map { ", Depth \($0)" } ?? "" }
-        var size: String { response.body.isEmpty ? "" : ", \(ByteCountFormatter.string(fromByteCount: Int64(response.body.count), countStyle: .file))" }
+        var size: String { response.body.isEmpty ? "" : ", \(response.body.count.byteString)" }
         // Why it was refused. Not for a missing sign-in, which starts every connection.
         var reason: String { response.status >= 400 && response.status != 401 ? ": \(String(decoding: response.body.prefix(400), as: UTF8.self))" : "" }
         log("\(request.method) \(request.path) → \(response.status) (\(elapsed) ms\(depth)\(size), \(request.body.count) B received, \(authenticatedUser ?? "-"), \(request.remoteAddress), \(userAgent))\(reason)", level: .debug)
@@ -328,8 +328,8 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
                 throw DAVError.status(403, "Access to another account is not allowed")
             }
             return .principal(other)
-        case "calendars", "addressbooks":
-            let kind: CollectionKind = segments[0] == "calendars" ? .calendar : .addressBook
+        case CollectionKind.calendar.folder, CollectionKind.addressBook.folder:
+            let kind: CollectionKind = segments[0] == CollectionKind.calendar.folder ? .calendar : .addressBook
             if segments.count == 1 { return .homesRoot(kind) }
             let owner = try ownUser(segments[1])
             if segments.count == 2 { return .home(owner, kind) }
@@ -351,12 +351,11 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
     static func principalPath(_ user: User) -> String { URLPath.build(["dav", "principals", user.username], collection: true) }
 
     static func homePath(_ user: User, _ kind: CollectionKind) -> String {
-        URLPath.build(["dav", kind == .calendar ? "calendars" : "addressbooks", user.username], collection: true)
+        URLPath.build(["dav", kind.folder, user.username], collection: true)
     }
 
     static func collectionPath(_ user: User, _ collection: DAVCollection) -> String {
-        URLPath.build(["dav", collection.kind == .calendar ? "calendars" : "addressbooks", user.username, collection.uri],
-                      collection: true)
+        URLPath.build(["dav", collection.kind.folder, user.username, collection.uri], collection: true)
     }
 
     static func objectPath(_ user: User, _ collection: DAVCollection, _ name: String) -> String {
@@ -368,7 +367,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         case .root: return context.rootIsSlash ? "/" : "/dav/"
         case .principals: return "/dav/principals/"
         case .principal(let user): return Self.principalPath(user)
-        case .homesRoot(let kind): return kind == .calendar ? "/dav/calendars/" : "/dav/addressbooks/"
+        case .homesRoot(let kind): return "/dav/\(kind.folder)/"
         case .home(let user, let kind): return Self.homePath(user, kind)
         case .collection(let user, let collection): return Self.collectionPath(user, collection)
         case .object(let user, let collection, let name, _): return Self.objectPath(user, collection, name)
@@ -512,7 +511,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             switch (name.namespace, name.name) {
             case (NS.dav, "resourcetype"): return "<d:collection/>"
             case (NS.dav, "displayname"): return "CalShare"
-            case (NS.dav, "supported-report-set"): return reportSet(["expand-property"], dav: true)
+            case (NS.dav, "supported-report-set"): return reportSet(["expand-property"])
             default: return nil
             }
 
@@ -520,7 +519,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             // Only who it is: its homes and everything else are its own business.
             switch (name.namespace, name.name) {
             case (NS.dav, "resourcetype"): return "<d:collection/><d:principal/>"
-            case (NS.dav, "displayname"): return XMLEscape.text(owner.displayName.isEmpty ? owner.username : owner.displayName)
+            case (NS.dav, "displayname"): return XMLEscape.text(owner.name)
             case (NS.dav, "principal-URL"), (NS.dav, "owner"): return hrefs([Self.principalPath(owner)])
             case (NS.caldav, "calendar-user-type"): return "INDIVIDUAL"
             default: return nil
@@ -529,7 +528,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         case .principal(let owner):
             switch (name.namespace, name.name) {
             case (NS.dav, "resourcetype"): return "<d:collection/><d:principal/>"
-            case (NS.dav, "displayname"): return XMLEscape.text(owner.displayName.isEmpty ? owner.username : owner.displayName)
+            case (NS.dav, "displayname"): return XMLEscape.text(owner.name)
             case (NS.dav, "principal-URL"): return hrefs([Self.principalPath(owner)])
             case (NS.dav, "owner"): return hrefs([Self.principalPath(owner)])
             case (NS.caldav, "calendar-home-set"): return hrefs([Self.homePath(owner, .calendar)])
@@ -539,16 +538,16 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             case (NS.dav, "group-membership"), (NS.dav, "group-member-set"), (NS.dav, "alternate-URI-set"),
                  (NS.calendarServer, "calendar-proxy-read-for"), (NS.calendarServer, "calendar-proxy-write-for"):
                 return ""
-            case (NS.dav, "supported-report-set"): return reportSet(["expand-property", "principal-property-search", "principal-search-property-set"], dav: true)
+            case (NS.dav, "supported-report-set"): return reportSet(["expand-property", "principal-property-search", "principal-search-property-set"])
             default: return nil
             }
 
         case .home(let owner, _):
             switch (name.namespace, name.name) {
             case (NS.dav, "resourcetype"): return "<d:collection/>"
-            case (NS.dav, "displayname"): return XMLEscape.text(owner.displayName.isEmpty ? owner.username : owner.displayName)
+            case (NS.dav, "displayname"): return XMLEscape.text(owner.name)
             case (NS.dav, "owner"): return hrefs([Self.principalPath(owner)])
-            case (NS.dav, "supported-report-set"): return reportSet(["expand-property", "sync-collection"], dav: true)
+            case (NS.dav, "supported-report-set"): return reportSet(["expand-property", "sync-collection"])
             default: return nil
             }
 
@@ -561,9 +560,8 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             case (NS.dav, "sync-token"): return XMLEscape.text(syncToken(collection))
             case (NS.calendarServer, "getctag"): return ctag(collection)
             case (NS.dav, "supported-report-set"):
-                return isCalendar
-                    ? reportSet(["sync-collection", "expand-property"], dav: true) + reportSet(["calendar-multiget", "calendar-query"], dav: false, ns: "cal")
-                    : reportSet(["sync-collection", "expand-property"], dav: true) + reportSet(["addressbook-multiget", "addressbook-query"], dav: false, ns: "card")
+                return reportSet(["sync-collection", "expand-property"])
+                    + reportSet(isCalendar ? ["calendar-multiget", "calendar-query"] : ["addressbook-multiget", "addressbook-query"], prefix: collection.kind.prefix)
             case (NS.caldav, "calendar-description") where isCalendar: return XMLEscape.text(collection.description)
             case (NS.carddav, "addressbook-description") where !isCalendar: return XMLEscape.text(collection.description)
             case (NS.caldav, "calendar-timezone") where isCalendar:
@@ -584,7 +582,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
                     .first { $0.namespace == name.namespace && $0.name == name.name }?.xml
             }
 
-        case .object(_, let collection, _, let resource):
+        case .object(let owner, let collection, _, let resource):
             guard let resource else { return nil }
             let isCalendar = collection.kind == .calendar
             switch (name.namespace, name.name) {
@@ -593,10 +591,8 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             case (NS.dav, "getcontentlength"): return String(resource.size)
             case (NS.dav, "getlastmodified"): return HTTPDate.string(resource.modifiedAt)
             case (NS.dav, "getcontenttype"):
-                return isCalendar ? "text/calendar; charset=utf-8; component=\(resource.component.lowercased())" : "text/vcard; charset=utf-8"
-            case (NS.dav, "owner"):
-                if case .object(let owner, _, _, _) = node { return hrefs([Self.ownerPath(owner, collection)]) }
-                return nil
+                return collection.kind.contentType + (isCalendar ? "; component=\(resource.component.lowercased())" : "")
+            case (NS.dav, "owner"): return hrefs([Self.ownerPath(owner, collection)])
             case (NS.caldav, "calendar-data") where isCalendar, (NS.carddav, "address-data") where !isCalendar:
                 return XMLEscape.text(String(decoding: resource.data, as: UTF8.self))
             case (NS.dav, "supported-report-set"): return ""
@@ -608,8 +604,8 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         }
     }
 
-    private func reportSet(_ names: [String], dav: Bool, ns: String = "d") -> String {
-        names.map { "<d:supported-report><d:report><\(dav ? "d" : ns):\($0)/></d:report></d:supported-report>" }.joined()
+    private func reportSet(_ names: [String], prefix: String = "d") -> String {
+        names.map { "<d:supported-report><d:report><\(prefix):\($0)/></d:report></d:supported-report>" }.joined()
     }
 
     /// `<prefix><id>/<counter>`, or `<prefix><generation>/<id>/<counter>` once the database
@@ -638,22 +634,37 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         return Int64(parts[expected - 1])
     }
 
+    /// Writes one <d:propstat>: the properties `status` applies to, with their values where they have one.
+    private func writePropstat(_ writer: inout XMLWriter, _ properties: [(QName, String?)], status: Int) {
+        writer.open(QName(NS.dav, "propstat"))
+        writer.open(QName(NS.dav, "prop"))
+        for (name, value) in properties {
+            if let value, !value.isEmpty { writer.element(name, rawXML: value) } else { writer.empty(name) }
+        }
+        writer.close(QName(NS.dav, "prop"))
+        writeStatus(&writer, status)
+        writer.close(QName(NS.dav, "propstat"))
+    }
+
+    private func writeStatus(_ writer: inout XMLWriter, _ status: Int) {
+        writer.element(QName(NS.dav, "status"), text: "HTTP/1.1 \(status) \(HTTPResponse.reason(status))")
+    }
+
+    /// The properties found and the ones that aren't there, each group in its own propstat.
+    private func writeProperties(_ writer: inout XMLWriter, found: [(QName, String?)], missing: [QName]) {
+        if !found.isEmpty { writePropstat(&writer, found, status: 200) }
+        if !missing.isEmpty { writePropstat(&writer, missing.map { ($0, nil) }, status: 404) }
+    }
+
     /// Writes one <d:response> for a node, grouping found and missing properties.
     private func writeResponse(_ writer: inout XMLWriter, node: Node, request: PropRequest, context: Context) {
         writer.open(QName(NS.dav, "response"))
         writer.href(path(of: node, context))
-        var found: [(QName, String)] = []
+        var found: [(QName, String?)] = []
         var missing: [QName] = []
         switch request {
         case .names:
-            writer.open(QName(NS.dav, "propstat"))
-            writer.open(QName(NS.dav, "prop"))
-            for name in propertyNames(node) { writer.empty(name) }
-            writer.close(QName(NS.dav, "prop"))
-            writer.element(QName(NS.dav, "status"), text: "HTTP/1.1 200 OK")
-            writer.close(QName(NS.dav, "propstat"))
-            writer.close(QName(NS.dav, "response"))
-            return
+            found = propertyNames(node).map { ($0, nil) }
         case .all(let include):
             for name in propertyNames(node) + include {
                 if let value = propertyValue(name, node: node, context: context) { found.append((name, value)) }
@@ -667,24 +678,14 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
                 }
             }
         }
-        for (statusLine, group) in [("HTTP/1.1 200 OK", found.map { ($0.0, Optional($0.1)) }),
-                                    ("HTTP/1.1 404 Not Found", missing.map { ($0, String?.none) })] where !group.isEmpty {
-            writer.open(QName(NS.dav, "propstat"))
-            writer.open(QName(NS.dav, "prop"))
-            for (name, value) in group {
-                if let value, !value.isEmpty { writer.element(name, rawXML: value) } else { writer.empty(name) }
-            }
-            writer.close(QName(NS.dav, "prop"))
-            writer.element(QName(NS.dav, "status"), text: statusLine)
-            writer.close(QName(NS.dav, "propstat"))
-        }
+        writeProperties(&writer, found: found, missing: missing)
         writer.close(QName(NS.dav, "response"))
     }
 
     private func writeStatusResponse(_ writer: inout XMLWriter, href: String, status: Int) {
         writer.open(QName(NS.dav, "response"))
         writer.href(href)
-        writer.element(QName(NS.dav, "status"), text: "HTTP/1.1 \(status) \(HTTPResponse.reason(status))")
+        writeStatus(&writer, status)
         writer.close(QName(NS.dav, "response"))
     }
 
@@ -718,7 +719,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
 
     /// A collection's items, read without their contents unless `withContents`.
     private func members(of collection: DAVCollection, withContents: Bool) throws -> [DAVResource] {
-        withContents ? try store.resources(collectionID: collection.id) : try store.resourcesWithoutData(collectionID: collection.id)
+        try store.resources(collectionID: collection.id, withContents: withContents)
     }
 
     private func children(of node: Node, withContents: Bool) throws -> [Node] {
@@ -797,12 +798,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             writer.open(QName(NS.dav, "response"))
             writer.href(path(of: node, context))
             for status in Set(results.map(\.1)).sorted() {
-                writer.open(QName(NS.dav, "propstat"))
-                writer.open(QName(NS.dav, "prop"))
-                for (name, code) in results where code == status { writer.empty(name) }
-                writer.close(QName(NS.dav, "prop"))
-                writer.element(QName(NS.dav, "status"), text: "HTTP/1.1 \(status) \(HTTPResponse.reason(status))")
-                writer.close(QName(NS.dav, "propstat"))
+                writePropstat(&writer, results.filter { $0.1 == status }.map { ($0.0, nil) }, status: status)
             }
             writer.close(QName(NS.dav, "response"))
         }
@@ -919,16 +915,10 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
                 if results.contains(where: { $0.1 != 200 }) { throw Refused(results: results) }
             }
         } catch let refused as Refused {
-            let results = refused.results
             return multistatus { writer in
                 writer.open(QName(NS.dav, "response"))
                 writer.href(path(of: node, context))
-                writer.open(QName(NS.dav, "propstat"))
-                writer.open(QName(NS.dav, "prop"))
-                for (name, _) in results { writer.empty(name) }
-                writer.close(QName(NS.dav, "prop"))
-                writer.element(QName(NS.dav, "status"), text: "HTTP/1.1 403 Forbidden")
-                writer.close(QName(NS.dav, "propstat"))
+                writePropstat(&writer, refused.results.map { ($0.0, nil) }, status: 403)
                 writer.close(QName(NS.dav, "response"))
             }
         }
@@ -949,7 +939,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
                 return response
             }
             var response = HTTPResponse(status: 200, body: resource.data)
-            response.headers["Content-Type"] = collection.kind == .calendar ? "text/calendar; charset=utf-8" : "text/vcard; charset=utf-8"
+            response.headers["Content-Type"] = collection.kind.contentType
             response.headers["ETag"] = resource.etag
             response.headers["Last-Modified"] = HTTPDate.string(resource.modifiedAt)
             return response
@@ -959,7 +949,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             let body = collection.kind == .calendar
                 ? ICalendar.merge(resources.map(\.data), name: collection.displayName)
                 : VCard.merge(resources.map(\.data))
-            var response = HTTPResponse(status: 200, contentType: collection.kind == .calendar ? "text/calendar; charset=utf-8" : "text/vcard; charset=utf-8", body: body)
+            var response = HTTPResponse(status: 200, contentType: collection.kind.contentType, body: body)
             response.headers["ETag"] = ctag(collection)
             return response
         case .root, .principals, .principal, .homesRoot, .home:
@@ -991,7 +981,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         guard request.headers["Content-Range"] == nil else { throw DAVError.status(400, "Partial updates are not supported") }
         let data = request.body
         if data.count > maxResourceSize {
-            throw DAVError.precondition(403, QName(collection.kind == .calendar ? NS.caldav : NS.carddav, "max-resource-size"),
+            throw DAVError.precondition(403, QName(collection.kind.namespace, "max-resource-size"),
                                         "The resource is larger than \(maxResourceSize / 1_048_576) MB")
         }
         var precondition = Store.Precondition.none
@@ -1026,7 +1016,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         do {
             result = try store.putResource(collectionID: collection.id, uri: name, input: input, precondition: precondition)
         } catch StoreError.uidConflict(let existingURI) {
-            let ns = collection.kind == .calendar ? "cal" : "card"
+            let ns = collection.kind.prefix
             var writer = XMLWriter()
             writer.openRoot(QName(NS.dav, "error"))
             writer.raw("<\(ns):no-uid-conflict><d:href>\(XMLEscape.text(path(of: .collection(context.user, collection), context) + URLPath.encode(existingURI)))</d:href></\(ns):no-uid-conflict>")
@@ -1112,7 +1102,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             case nil: throw DAVError.status(404, "Not found")
             }
         } catch StoreError.uidConflict {
-            throw DAVError.precondition(409, QName(source.kind == .calendar ? NS.caldav : NS.carddav, "no-uid-conflict"), "UID already exists in the destination")
+            throw DAVError.precondition(409, QName(source.kind.namespace, "no-uid-conflict"), "UID already exists in the destination")
         }
     }
 
@@ -1163,71 +1153,6 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
 
     // calendar-query (RFC 4791 §7.8)
 
-    struct TextMatch {
-        var text: String
-        var negate: Bool
-        var matchType: VCard.MatchType
-    }
-
-    struct ParamFilter {
-        var name: String
-        var isNotDefined: Bool
-        var textMatch: TextMatch?
-    }
-
-    struct PropFilter {
-        var name: String
-        var isNotDefined: Bool
-        var textMatches: [TextMatch]
-        var paramFilters: [ParamFilter]
-        var timeRange: (Date?, Date?)?
-        var testAll: Bool
-    }
-
-    struct CompFilter {
-        var name: String
-        var isNotDefined: Bool
-        var timeRange: (Date?, Date?)?
-        var propFilters: [PropFilter]
-        var compFilters: [CompFilter]
-    }
-
-    private func parseTextMatch(_ element: XMLElementNode?) -> TextMatch? {
-        guard let element else { return nil }
-        let negate = (element.attributes["negate-condition"] ?? "no").lowercased() == "yes"
-        let matchType = VCard.MatchType(rawValue: element.attributes["match-type"] ?? "contains") ?? .contains
-        return TextMatch(text: element.text, negate: negate, matchType: matchType)
-    }
-
-    private func parseTimeRange(_ element: XMLElementNode?) -> (Date?, Date?)? {
-        guard let element else { return nil }
-        return (element.attributes["start"].flatMap(TimeZoneResolver.utcDate),
-                element.attributes["end"].flatMap(TimeZoneResolver.utcDate))
-    }
-
-    private func parsePropFilter(_ element: XMLElementNode, ns: String) -> PropFilter {
-        PropFilter(
-            name: (element.attributes["name"] ?? "").uppercased(),
-            isNotDefined: element.child(ns, "is-not-defined") != nil,
-            textMatches: element.children(ns, "text-match").compactMap(parseTextMatch),
-            paramFilters: element.children(ns, "param-filter").map { param in
-                ParamFilter(name: (param.attributes["name"] ?? "").uppercased(),
-                            isNotDefined: param.child(ns, "is-not-defined") != nil,
-                            textMatch: parseTextMatch(param.child(ns, "text-match")))
-            },
-            timeRange: parseTimeRange(element.child(ns, "time-range")),
-            testAll: (element.attributes["test"] ?? "anyof").lowercased() == "allof")
-    }
-
-    private func parseCompFilter(_ element: XMLElementNode) -> CompFilter {
-        CompFilter(
-            name: (element.attributes["name"] ?? "").uppercased(),
-            isNotDefined: element.child(NS.caldav, "is-not-defined") != nil,
-            timeRange: parseTimeRange(element.child(NS.caldav, "time-range")),
-            propFilters: element.children(NS.caldav, "prop-filter").map { parsePropFilter($0, ns: NS.caldav) },
-            compFilters: element.children(NS.caldav, "comp-filter").map(parseCompFilter))
-    }
-
     /// Refuses a filter with an absurd number of conditions: each is tried on every item, so
     /// one could keep a processor busy for hours.
     private func requireReasonable(_ filter: XMLElementNode?, _ condition: QName) throws {
@@ -1240,44 +1165,6 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         }
     }
 
-    private func textMatches(_ value: String, _ match: TextMatch) -> Bool {
-        let result = VCard.textMatches(ContentLineParser.unescapeText(value), match.text, match.matchType)
-        return match.negate ? !result : result
-    }
-
-    private func propertyMatches(_ properties: [ContentProperty], _ filter: PropFilter) -> Bool {
-        if filter.isNotDefined { return properties.isEmpty }
-        guard !properties.isEmpty else { return false }
-        if filter.textMatches.isEmpty && filter.paramFilters.isEmpty { return true }
-        return properties.contains { property in
-            var tests: [Bool] = filter.textMatches.map { textMatches(property.value, $0) }
-            tests += filter.paramFilters.map { param in
-                let values = property.parameters[param.name] ?? []
-                if param.isNotDefined { return values.isEmpty }
-                guard !values.isEmpty else { return false }
-                guard let match = param.textMatch else { return true }
-                return values.contains { textMatches($0, match) }
-            }
-            return filter.testAll ? tests.allSatisfy { $0 } : tests.contains(true)
-        }
-    }
-
-    private func componentMatches(_ component: ContentComponent, _ filter: CompFilter) -> Bool {
-        // Time ranges on the object component are answered by the index; nested ones (VALARM)
-        // are accepted, which errs toward returning the resource.
-        for propFilter in filter.propFilters {
-            var allOf = propFilter
-            allOf.testAll = true
-            guard propertyMatches(component.properties(propFilter.name), allOf) else { return false }
-        }
-        for child in filter.compFilters {
-            let candidates = component.children.filter { $0.name == child.name }
-            if child.isNotDefined { if !candidates.isEmpty { return false }; continue }
-            guard candidates.contains(where: { componentMatches($0, child) }) else { return false }
-        }
-        return true
-    }
-
     private func calendarQuery(_ node: Node, _ body: XMLElementNode, _ context: Context) throws -> HTTPResponse {
         let request = try parsePropRequest(body)
         try requireReasonable(body.child(NS.caldav, "filter"), QName(NS.caldav, "valid-filter"))
@@ -1285,7 +1172,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
               let rootElement = filterElement.child(NS.caldav, "comp-filter") else {
             throw DAVError.precondition(403, QName(NS.caldav, "valid-filter"), "calendar-query needs a filter")
         }
-        let root = parseCompFilter(rootElement)
+        let root = CompFilter(rootElement)
         guard root.name == "VCALENDAR" else { return multistatus { _ in } }
         let objectFilter = root.compFilters.count == 1 ? root.compFilters.first : nil
 
@@ -1330,7 +1217,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
                     writeResponse(&writer, node: .object(user, collection, resource.uri, resource), request: request, context: context)
                     continue
                 }
-                guard componentMatches(calendar, root) else { continue }
+                guard root.matches(calendar) else { continue }
                 writeResponse(&writer, node: .object(user, collection, resource.uri, resource), request: request, context: context)
             }
         }
@@ -1352,7 +1239,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         try requireReasonable(body.child(NS.carddav, "filter"), QName(NS.carddav, "supported-filter"))
         let filterElement = body.child(NS.carddav, "filter")
         let testAll = (filterElement?.attributes["test"] ?? "anyof").lowercased() == "allof"
-        let filters = filterElement?.children(NS.carddav, "prop-filter").map { parsePropFilter($0, ns: NS.carddav) } ?? []
+        let filters = filterElement?.children(NS.carddav, "prop-filter").map { PropFilter($0, NS.carddav) } ?? []
         // A negative count would trap in prefix(_:); it is read as zero.
         let limit = body.child(NS.carddav, "limit")?.child(NS.carddav, "nresults").flatMap { Int($0.trimmedText) }.map { max(0, $0) }
         let candidates: [(User, DAVCollection, DAVResource)]
@@ -1373,7 +1260,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
                 matched.append(candidate)
                 continue
             }
-            let results = filters.map { propertyMatches(card.properties($0.name), $0) }
+            let results = filters.map { $0.matches(card.properties($0.name)) }
             if testAll ? results.allSatisfy({ $0 }) : results.contains(true) { matched.append(candidate) }
         }
         let truncated = limit.map { matched.count > $0 } ?? false
@@ -1385,7 +1272,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
             if truncated {
                 writer.open(QName(NS.dav, "response"))
                 writer.href(path(of: node, context))
-                writer.element(QName(NS.dav, "status"), text: "HTTP/1.1 507 Insufficient Storage")
+                writeStatus(&writer, 507)
                 writer.raw("<d:error><d:number-of-matches-within-limits/></d:error>")
                 writer.close(QName(NS.dav, "response"))
             }
@@ -1455,7 +1342,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         return try multistatus { writer in
             writer.open(QName(NS.dav, "response"))
             writer.href(path(of: node, context))
-            var found: [(QName, String)] = []
+            var found: [(QName, String?)] = []
             var missing: [QName] = []
             for (name, property) in requested {
                 guard let value = propertyValue(name, node: node, context: context) else { missing.append(name); continue }
@@ -1474,22 +1361,7 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
                 }
                 found.append((name, inner.output.replacingOccurrences(of: "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n", with: "")))
             }
-            if !found.isEmpty {
-                writer.open(QName(NS.dav, "propstat"))
-                writer.open(QName(NS.dav, "prop"))
-                for (name, value) in found { if value.isEmpty { writer.empty(name) } else { writer.element(name, rawXML: value) } }
-                writer.close(QName(NS.dav, "prop"))
-                writer.element(QName(NS.dav, "status"), text: "HTTP/1.1 200 OK")
-                writer.close(QName(NS.dav, "propstat"))
-            }
-            if !missing.isEmpty {
-                writer.open(QName(NS.dav, "propstat"))
-                writer.open(QName(NS.dav, "prop"))
-                for name in missing { writer.empty(name) }
-                writer.close(QName(NS.dav, "prop"))
-                writer.element(QName(NS.dav, "status"), text: "HTTP/1.1 404 Not Found")
-                writer.close(QName(NS.dav, "propstat"))
-            }
+            writeProperties(&writer, found: found, missing: missing)
             writer.close(QName(NS.dav, "response"))
         }
     }
@@ -1522,7 +1394,7 @@ extension DAVHandler {
     fileprivate func reportUnreadable(_ collection: DAVCollection, _ resource: DAVResource, _ error: any Error) {
         let key = "\(collection.id)/\(resource.uri)/\(resource.etag)"
         guard reportedUnreadable.withLock({ $0.insert(key).inserted }) else { return }
-        let name = collection.displayName.isEmpty ? collection.uri : collection.displayName
+        let name = collection.name
         let message = "An item in “\(name)” (\(resource.uri)) couldn't be read, so searches return it unfiltered: \(error)"
         log(message, level: .warning)
         onUnreadableResource.current?(message)

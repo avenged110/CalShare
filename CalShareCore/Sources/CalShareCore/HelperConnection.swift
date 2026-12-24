@@ -219,11 +219,7 @@ public final class HelperConnection: Sendable, Loggable {
         let folder = wanted.deletingLastPathComponent()
         try files.createDirectory(at: folder, withIntermediateDirectories: true)
         func create(_ name: String) -> URL? {
-            var url = folder.appendingPathComponent(name).appendingPathExtension(wanted.pathExtension), number = 2
-            while files.fileExists(atPath: url.path) {
-                url = folder.appendingPathComponent("\(name) \(number)").appendingPathExtension(wanted.pathExtension)
-                number += 1
-            }
+            let url = folder.unused(name, extension: wanted.pathExtension)
             return files.createFile(atPath: url.path, contents: nil) ? url : nil
         }
         // Some disks refuse names others take.

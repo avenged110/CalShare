@@ -121,8 +121,7 @@ struct SetupAssistant: View {
             SetupPage(symbol: "person.crop.circle.badge.plus", title: "Create Your Account",
                       description: "This is what your devices sign in with. A strong password has been made for you — keep it by leaving the field empty, or create your own. You'll only enter it when setting up a device.") {
                 AccountFields(displayName: $displayName, username: $username, usernameEdited: $usernameEdited,
-                              password: $password, generatedPassword: generatedPassword, taken: model.accountNames,
-                              trailingFields: true)
+                              password: $password, generatedPassword: generatedPassword, taken: model.accountNames)
             }
         }
     }
@@ -306,10 +305,7 @@ struct SetupAssistant: View {
         let (username, displayName) = (username, displayName)
         let password = AccountFields.effectivePassword(password, generated: generatedPassword)
         Task {
-            let created = await model.run("Couldn't Create the Account") { [server = model.server] in
-                try await server.createAccount(username: username, displayName: displayName, password: password)
-            }
-            if created != nil {
+            if await model.createAccount(username: username, displayName: displayName, password: password) {
                 createdPassword = password
                 model.refresh()
             }

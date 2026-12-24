@@ -344,7 +344,7 @@ final class ConnectionHandler: @unchecked Sendable, Loggable {
         if !isReady {
             log("\(remoteAddress) didn't finish connecting\(isSecure ? " securely" : ""): \(ending ?? "it hung up")", level: .debug)
         } else if !isOwnCheck {
-            log("Connection from \(remoteAddress) closed after \(requests) request\(requests == 1 ? "" : "s") in \(Int((DispatchTime.now().uptimeNanoseconds &- opened) / 1_000_000_000)) s\(ending.map { ": \($0)" } ?? "")", level: .debug)
+            log("Connection from \(remoteAddress) closed after \(counted(requests, "request")) in \(Int((DispatchTime.now().uptimeNanoseconds &- opened) / 1_000_000_000)) s\(ending.map { ": \($0)" } ?? "")", level: .debug)
         }
         onClose?()
     }
@@ -484,9 +484,7 @@ final class ConnectionHandler: @unchecked Sendable, Loggable {
     private func reportCutOff(because reason: String) {
         guard let info = current else { log("Send failed: \(reason)", level: .debug); return }
         current = nil
-        let sizes = ByteCountFormatter.string(fromByteCount: Int64(info.sent), countStyle: .file) + " of "
-            + ByteCountFormatter.string(fromByteCount: Int64(info.size), countStyle: .file)
-        let message = "A response to \(info.summary) was cut off after \(sizes): \(reason)"
+        let message = "A response to \(info.summary) was cut off after \(info.sent.byteString) of \(info.size.byteString): \(reason)"
         if !closingDeliberately && (info.size > Self.sendChunkSize || info.sent > 0) {
             log(message, level: .warning)
             server?.onSendFailure.current?(message)

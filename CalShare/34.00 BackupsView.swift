@@ -123,14 +123,7 @@ struct BackupsView: View {
         panel.canCreateDirectories = true
         panel.prompt = "Export Here"
         panel.message = "Choose a folder for the exported calendars and contacts."
-        // A sheet on the window, not an app-modal panel.
-        if let window = AppModel.dashboardWindow {
-            panel.beginSheetModal(for: window) { response in
-                if response == .OK, let folder = panel.url { export(to: folder) }
-            }
-        } else if panel.runModal() == .OK, let folder = panel.url {
-            export(to: folder)
-        }
+        panel.present { folder in export(to: folder) }
     }
 
     private func export(to folder: URL) {

@@ -27,13 +27,7 @@ public final class BackupManager: @unchecked Sendable, Loggable {
                                                  attributes: [.posixPermissions: 0o700])
     }
 
-    private static let stampFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
-        return formatter
-    }()
+    private static let stampFormatter = DateFormatter.fixed("yyyyMMdd-HHmmss")
 
     public func list() -> [BackupRecord] { (try? records()) ?? [] }
 
@@ -92,7 +86,7 @@ public final class BackupManager: @unchecked Sendable, Loggable {
         try FileManager.default.moveItem(at: partial, to: url)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         let size = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
-        log("Created \(kind) backup \(url.lastPathComponent), \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)), in \((DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000) ms")
+        log("Created \(kind) backup \(url.lastPathComponent), \(size.byteString), in \((DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000) ms")
         return BackupRecord(url: url, date: date, size: size, kind: kind)
     }
 
@@ -187,7 +181,7 @@ public enum Exporter {
             for kind in CollectionKind.allCases {
                 for collection in try store.collections(ownerID: user.id, kind: kind) {
                     let resources = try store.resources(collectionID: collection.id)
-                    let base = sanitize(collection.displayName.isEmpty ? collection.uri : collection.displayName)
+                    let base = sanitize(collection.name)
                     let text: String
                     let fileExtension: String
                     if kind == .calendar {
@@ -197,21 +191,12 @@ public enum Exporter {
                         text = VCard.merge(resources.map(\.data))
                         fileExtension = "vcf"
                     }
-                    func unusedURL(_ base: String) -> URL {
-                        var url = userFolder.appendingPathComponent("\(base).\(fileExtension)")
-                        var suffix = 2
-                        while FileManager.default.fileExists(atPath: url.path) {
-                            url = userFolder.appendingPathComponent("\(base) \(suffix).\(fileExtension)")
-                            suffix += 1
-                        }
-                        return url
-                    }
                     do {
-                        try Data(text.utf8).write(to: unusedURL(base), options: .atomic)
+                        try Data(text.utf8).write(to: userFolder.unused(base, extension: fileExtension), options: .atomic)
                     } catch where base != "Untitled" {
                         // Some disks refuse names others take. One name mustn't cost the whole
                         // export; a full disk fails again here.
-                        try Data(text.utf8).write(to: unusedURL("Untitled"), options: .atomic)
+                        try Data(text.utf8).write(to: userFolder.unused("Untitled", extension: fileExtension), options: .atomic)
                     }
                     count += 1
                 }

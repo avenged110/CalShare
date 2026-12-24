@@ -76,7 +76,7 @@ public enum DataHandover: Loggable {
             hash.update(data: Data("\(name)\n".utf8))
             hash.update(data: digest)
         }
-        return CodeIdentity.hex(hash.finalize())
+        return Hashing.hex(hash.finalize())
     }
 
     // MARK: The app's side
@@ -146,7 +146,7 @@ public enum DataHandover: Loggable {
             let inside = Set(try files.contentsOfDirectory(atPath: folder.path))
             // An older version ran since and made new files: two sets, which stay apart.
             if paths.ownedItems.contains(where: { inside.contains($0.lastPathComponent) && files.fileExists(atPath: $0.path) }) {
-                try files.moveItem(at: folder, to: unusedName(name, in: paths.base))
+                try files.moveItem(at: folder, to: paths.base.unused(name, isDirectory: true))
                 continue
             }
             if helperHasData { _ = try setAside(paths, as: name); continue }
@@ -157,19 +157,10 @@ public enum DataHandover: Loggable {
         }
     }
 
-    private static func unusedName(_ name: String, in base: URL) -> URL {
-        var folder = base.appendingPathComponent(name, isDirectory: true), number = 2
-        while FileManager.default.fileExists(atPath: folder.path) {
-            folder = base.appendingPathComponent("\(name) \(number)", isDirectory: true)
-            number += 1
-        }
-        return folder
-    }
-
     private static func setAside(_ paths: CalSharePaths, as name: String) throws -> URL {
         let files = FileManager.default
         let filling = unfinished(name, in: paths.base)
-        let folder = unusedName(name, in: paths.base)
+        let folder = paths.base.unused(name, isDirectory: true)
         try files.createDirectory(at: filling, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         // The database's log goes before the database, so it's never left behind to be taken
         // for another's.

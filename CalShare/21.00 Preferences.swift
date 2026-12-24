@@ -16,7 +16,6 @@ enum Preferences {
         nonisolated static let sidebarVisible = "sidebarVisible"
         nonisolated static let closeToMenuBar = "closeToMenuBar"
         nonisolated static let launchTo = "launchTo"
-        nonisolated static let helperEnabled = "helperEnabled"
         nonisolated static let helperHasServed = "helperHasServed"
         nonisolated static let settingsToHandOver = "settingsToHandOver"
     }
@@ -37,19 +36,12 @@ enum Preferences {
             Key.sidebarVisible: true,
             Key.closeToMenuBar: false,
             Key.launchTo: LaunchTo.dashboard.rawValue,
-            Key.helperEnabled: true,
         ])
     }
 
     nonisolated static var loggingEnabled: Bool { UserDefaults.standard.bool(forKey: Key.loggingEnabled) }
     /// Only for carrying over: the setting is now the helper's (ServerConfiguration).
     nonisolated static var notifyAboutProblems: Bool { UserDefaults.standard.bool(forKey: Key.notifyAboutProblems) }
-    /// Whether the user wants the helper to run. It's registered again at every launch, so
-    /// having turned it off has to be remembered.
-    nonisolated static var helperEnabled: Bool {
-        get { UserDefaults.standard.bool(forKey: Key.helperEnabled) }
-        set { UserDefaults.standard.set(newValue, forKey: Key.helperEnabled) }
-    }
     /// Whether the helper has had data, so that having none later is noticed.
     nonisolated static var helperHasServed: Bool {
         get { UserDefaults.standard.bool(forKey: Key.helperHasServed) }

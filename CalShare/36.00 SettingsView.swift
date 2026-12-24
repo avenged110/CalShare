@@ -18,7 +18,6 @@ private struct SettingsContent: View {
     @AppStorage(Preferences.Key.closeToMenuBar) private var closeToMenuBar = false
     @AppStorage(Preferences.Key.launchTo) private var launchTo = Preferences.LaunchTo.dashboard.rawValue
     @AppStorage(Preferences.Key.loggingEnabled) private var loggingEnabled = false
-    @AppStorage(Preferences.Key.helperEnabled) private var helperEnabled = true
     @AppStorage(Preferences.Key.hidePasswords) private var hidePasswords = true
     @State private var httpsPort = ""
     @State private var httpPort = ""
@@ -120,11 +119,6 @@ private struct SettingsContent: View {
             }
 
             SettingsSection("Troubleshooting") {
-                // Turning it off asks first; the setting changes only once that's confirmed.
-                SettingsDescribedToggle("CalShare helper",
-                                        description: "This is the server your devices sync with. It starts at login and runs in the background.",
-                                        isOn: Binding(get: { helperEnabled },
-                                                      set: { $0 ? model.setHelperEnabled(true) : confirmHelperOff() }))
                 SettingsDescribedToggle("Debug logging", description: "Messages are buffered before being written to disk every second.",
                                         isOn: $loggingEnabled)
                     .onChange(of: loggingEnabled) { _, enabled in
@@ -146,6 +140,10 @@ private struct SettingsContent: View {
                         Task { do { try await model.server.revealLog() } catch { NSWorkspace.shared.activateFileViewerSelecting([HelperManager.logURL]) } }
                     }
                     Button(SharedText.setupAssistant) { model.showSetupAssistant = true }
+                }
+                SettingsRow("Uninstall CalShare") {
+                    Button("Uninstall…") { model.confirmUninstall() }
+                        .disabled(model.isUninstalling)
                 }
             }
 
@@ -178,7 +176,7 @@ private struct SettingsContent: View {
 
     private var blockedTitle: String {
         let count = model.snapshot.lockedOutAddresses.count
-        return count == 0 ? "No blocked addresses" : "\(count) blocked address\(count == 1 ? "" : "es")"
+        return count == 0 ? "No blocked addresses" : counted(count, "blocked address", plural: "blocked addresses")
     }
 
     private static let defaults = ServerConfiguration()
@@ -187,12 +185,6 @@ private struct SettingsContent: View {
     private func loadPorts() {
         httpsPort = String(model.snapshot.configuration.httpsPort)
         httpPort = String(model.snapshot.configuration.httpPort)
-    }
-
-    private func confirmHelperOff() {
-        model.present(.confirm("Turn Off CalShare Helper?",
-                               "Devices can't sync until it's turned on again. Your calendars, contacts, and settings are kept.",
-                               action: "Turn Off") { [model] in model.setHelperEnabled(false) })
     }
 
     private func confirmSecurePortChange() {

@@ -38,209 +38,6 @@ import Foundation
 import Network
 import Security
 
-public enum HealthState: String, Sendable, Codable, Comparable {
-    /// `notice`: working, with something worth knowing; never a problem.
-    case ok, working, off, notice, warning, error
-
-    var rank: Int { switch self { case .ok: 0; case .off: 1; case .notice: 2; case .working: 3; case .warning: 4; case .error: 5 } }
-    public static func < (lhs: HealthState, rhs: HealthState) -> Bool { lhs.rank < rhs.rank }
-}
-
-public enum FixAction: String, Sendable, Codable {
-    case restartServer, useNextFreePort, reissueCertificate, backupNow, restartBonjour, repairDatabase, clearLockouts, checkNetworkAccess
-    /// Points devices at the .local name, after the IP address they used went away.
-    case useLocalName
-    /// Dismisses the notice that the IP address changed.
-    case acknowledgeAddressChange
-    /// Runs the large-transfer test now.
-    case testDelivery
-    /// Clears the problems shown on the Sync Reliability card.
-    case dismissFaults
-    /// Handled by the app, which can ask macOS (and the user) to trust the authority.
-    case trustOnThisMac
-}
-
-public struct ComponentHealth: Sendable, Codable, Identifiable, Equatable {
-    public var id: String
-    public var title: String
-    public var symbol: String
-    public var state: HealthState
-    public var summary: String
-    public var detail: String?
-    public var fix: FixAction?
-    public var fixTitle: String?
-
-    public init(id: String, title: String, symbol: String, state: HealthState, summary: String,
-                detail: String? = nil, fix: FixAction? = nil, fixTitle: String? = nil) {
-        self.id = id; self.title = title; self.symbol = symbol; self.state = state
-        self.summary = summary; self.detail = detail; self.fix = fix; self.fixTitle = fixTitle
-    }
-
-    /// Every component the Supervisor reports, in its order, as it reads before the first
-    /// report: the dashboard lays these out at once and fills them in as reports arrive.
-    public static let placeholders: [ComponentHealth] = [
-        ("server", "Calendar & Contacts Server", "server.rack"),
-        ("setup", "Device Setup & Discovery", "qrcode"),
-        ("certificate", "Secure Connection", "lock.shield"),
-        ("access", "Network Access", "network.badge.shield.half.filled"),
-        ("delivery", "Sync Reliability", "arrow.down.circle.dotted"),
-        ("network", "Network Name", "network"),
-        ("database", "Database", "cylinder.split.1x2"),
-        ("backups", "Backups", "clock.arrow.circlepath"),
-        ("accounts", "Accounts & Sign-In", "person.2"),
-    ].map { ComponentHealth(id: $0.0, title: $0.1, symbol: $0.2, state: .working, summary: "Starting…") }
-}
-
-public struct ActivityEvent: Sendable, Codable, Identifiable, Equatable {
-    public enum Level: String, Sendable, Codable { case info, success, warning, error }
-    public private(set) var id = UUID()
-    public var date: Date
-    public var level: Level
-    public var message: String
-
-    init(date: Date, level: Level, message: String) { self.date = date; self.level = level; self.message = message }
-}
-
-public struct CollectionSummary: Sendable, Codable, Equatable, Identifiable {
-    public var id: Int64
-    public var kind: CollectionKind
-    public var displayName: String
-    public var color: String
-    public var components: [String]
-    public var itemCount: Int
-    /// The accounts this is shared with.
-    public var shares: [CollectionShare] = []
-    /// Set when this belongs to another account that shares it with this one.
-    public var membership: ShareMembership?
-
-    public var isRemindersList: Bool { kind == .calendar && components == ["VTODO"] }
-}
-
-public struct AccountSummary: Sendable, Codable, Equatable, Identifiable {
-    public var id: String { username }
-    public var username: String
-    public var displayName: String
-    public var createdAt: Date
-    public var collections: [CollectionSummary]
-    /// Other accounts' calendars and reminders lists that this account has access to.
-    public var sharedCollections: [CollectionSummary] = []
-
-    /// The name to show for the account.
-    public var name: String { displayName.isEmpty ? username : displayName }
-}
-
-public struct SupervisorSnapshot: Sendable, Codable, Equatable {
-    public var configuration = ServerConfiguration()
-    public var health: [ComponentHealth] = []
-    public var network = NetworkSnapshot(localHostName: "", computerName: "", addresses: [])
-    public var httpsPort: UInt16?
-    public var httpPort: UInt16?
-    public var deviceHostname = ""
-    public var hostnameChoices: [String] = []
-    public var authorityFingerprint = ""
-    /// The names the authority may vouch for; a remote hostname outside them needs a new one.
-    public var authorityPermittedNames: [String] = []
-    public var certificateNames: [String] = []
-    public var certificateExpiry: Date?
-    public var accounts: [AccountSummary] = []
-    public var statistics = StoreStatistics()
-    public var backups: [BackupRecord] = []
-    public var events: [ActivityEvent] = []
-    public var requests: [RequestLogEntry] = []
-    public var clients: [ClientRecord] = []
-    public var lockedOutAddresses: [String] = []
-    /// Setup links used so far; a page showing one replaces it when this changes.
-    public var enrollmentUses = 0
-    public var dataDirectory: URL?
-    /// Whether this Mac's own trust settings accept the server certificate, the way
-    /// Calendar and Contacts check it; nil until certificates exist.
-    public var trustedOnThisMac: Bool?
-
-    public init() {}
-
-    public var overallState: HealthState { health.map(\.state).max() ?? .working }
-
-    /// Whether a client connected from this Mac itself.
-    public func isThisMac(_ client: ClientRecord) -> Bool { network.isLocal(client.remoteAddress) }
-
-    /// Calendar, Reminders, or Contacts on this Mac, as opposed to another Mac.
-    public var thisMacClients: [ClientRecord] { clients.filter { $0.platform.hasPrefix("macOS") && isThisMac($0) } }
-
-    /// Calendar, Reminders, or Contacts on any other Mac.
-    public var otherMacClients: [ClientRecord] { clients.filter { $0.platform.hasPrefix("macOS") && !isThisMac($0) } }
-
-    /// iPhones and iPads. Only remote addresses count: Reminders on a Mac describes itself
-    /// as iOS, which can't always be corrected (see `identifyingMacReminders`), and an
-    /// iPhone is never this Mac.
-    public var mobileClients: [ClientRecord] {
-        clients.filter { ($0.platform.hasPrefix("iOS") || $0.platform.hasPrefix("iPadOS")) && !isThisMac($0) }
-    }
-    public var serverURL: String { httpsPort.map { "https://\(deviceHostname):\($0)/" } ?? "" }
-}
-
-public struct CalSharePaths: Sendable {
-    public var base: URL
-    public var database: URL { base.appendingPathComponent("calshare.sqlite") }
-    /// Where a backup is made ready before it replaces the database.
-    var stagedDatabase: URL { base.appendingPathComponent("calshare.sqlite.restoring") }
-    public var configuration: URL { base.appendingPathComponent("config.json") }
-    /// The devices that have signed in, so they are still known after a relaunch.
-    var configurationCopy: URL { ConfigurationStore(url: configuration).copyURL }
-    var authorityCopy: URL { base.appendingPathComponent("\(CertificateStore.copyName).json") }
-    public var clients: URL { base.appendingPathComponent("clients.json") }
-    public var backups: URL { base.appendingPathComponent("Backups", isDirectory: true) }
-    public var certificates: URL { base.appendingPathComponent("Certificates", isDirectory: true) }
-    public var damaged: URL { base.appendingPathComponent("Damaged", isDirectory: true) }
-
-    public init(base: URL) { self.base = base }
-
-    /// The sandbox container's Application Support folder itself: the container already
-    /// belongs to CalShare alone, so a folder of its own would only add a level.
-    public static var standard: CalSharePaths {
-        CalSharePaths(base: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!)
-    }
-
-    /// Whether this process has a container. Without one, `standard` is the folder every
-    /// application shares, where nothing here may be created, moved, or deleted; a mistake in
-    /// signing is enough for that, so both applications check before touching anything.
-    public static var isSandboxed: Bool { ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil }
-
-    /// The helper's: a folder of its own, so data handed over by an older version becomes the
-    /// helper's in one step (see DataHandover.swift).
-    public static var helper: CalSharePaths { CalSharePaths(base: standard.base.appendingPathComponent("Data", isDirectory: true)) }
-
-    /// Everything CalShare keeps in `base`. The folder also holds macOS's own links
-    /// (AddressBook, iCloud…), so erasing removes these and nothing else.
-    var ownedItems: [URL] {
-        [database, URL(fileURLWithPath: database.path + "-wal"), URL(fileURLWithPath: database.path + "-shm"), stagedDatabase,
-         configuration, configurationCopy, authorityCopy, clients, backups, certificates, damaged]
-    }
-
-    /// Moves the data of earlier versions up out of `base/CalShare/`. Runs before anything
-    /// opens a file. Folders present in both places are merged; a file already at the new
-    /// location is left alone, and anything left over stays in the old folder.
-    func migrateFromLegacyFolder() {
-        Self.merge(base.appendingPathComponent("CalShare", isDirectory: true), into: base)
-    }
-
-    private static func merge(_ source: URL, into destination: URL) {
-        let files = FileManager.default
-        guard let items = try? files.contentsOfDirectory(at: source, includingPropertiesForKeys: nil) else { return }
-        for item in items where item.lastPathComponent != ".DS_Store" {
-            let target = destination.appendingPathComponent(item.lastPathComponent)
-            // Resource values rather than fileExists(atPath:isDirectory:) and its ObjCBool
-            // pointer; resolving first follows a link the way fileExists does.
-            if let existing = try? target.resolvingSymlinksInPath().resourceValues(forKeys: [.isDirectoryKey]) {
-                if existing.isDirectory == true { merge(item, into: target) }
-            } else {
-                try? files.moveItem(at: item, to: target)
-            }
-        }
-        let remaining = (try? files.contentsOfDirectory(atPath: source.path))?.filter { $0 != ".DS_Store" } ?? []
-        if remaining.isEmpty { try? files.removeItem(at: source) }
-    }
-}
-
 public enum AccountError: Error, CustomStringConvertible {
     case weakPassword
     case unusablePassword
@@ -364,7 +161,6 @@ public final class Supervisor: @unchecked Sendable, Loggable {
     /// The IP address change shown on the Network Name card while devices use the .local
     /// name, until dismissed.
     private var addressChange: (from: String, to: String)?
-    private var lastBackupAttempt: Date?
     private var lastBackupError: String?
     private var lastStorageCheck: Date?
     private var lastFullCheck: Date?
@@ -391,7 +187,6 @@ public final class Supervisor: @unchecked Sendable, Loggable {
     private let dirty = Locked(false)
     private let eventLog = Locked<[ActivityEvent]>([])
     private let requestLog = Locked<[RequestLogEntry]>([])
-    private let snapshotCache = Locked<SupervisorSnapshot?>(nil)
     private let notifyPending = Locked(false)
     /// Called (on a background queue, coalesced) whenever anything the dashboard shows changes.
     public let onUpdate = Locked<(@Sendable () -> Void)?>(nil)
@@ -522,10 +317,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             watcher?.stop()
             watcher = nil
             bonjour.stop()
-            httpsServer?.stop()
-            httpServer?.stop()
-            httpsServer = nil
-            httpServer = nil
+            stopServers()
             saveClients()
             if backingUp, dirty.current, let store {
                 do { try backups.create(from: store, kind: "auto") } catch { log("The backup before stopping failed: \(error)", level: .warning) }
@@ -601,7 +393,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
     private var databaseSizes: String {
         ["", "-wal"].map { suffix in
             let size = (try? FileManager.default.attributesOfItem(atPath: paths.database.path + suffix))?[.size] as? Int64
-            return (suffix.isEmpty ? "" : "log ") + (size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "none")
+            return (suffix.isEmpty ? "" : "log ") + (size.map { $0.byteString } ?? "none")
         }.joined(separator: ", ")
     }
 
@@ -747,11 +539,11 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         }
         if let restored {
             let when = DateFormatter.localizedString(from: restored.date, dateStyle: .medium, timeStyle: .short)
-            let newer = salvaged == 0 ? "" : " \(salvaged) newer item\(salvaged == 1 ? " was" : "s were") recovered from the damaged file."
+            let newer = salvaged == 0 ? "" : " \(counted(salvaged, "newer item was", plural: "newer items were")) recovered from the damaged file."
             databaseHealth = (.warning, "Restored from backup", "Recovered automatically from the backup taken \(when).\(newer) Each device syncs again in full to match it.")
             record(.success, "Restored the database from the backup taken \(when).\(newer)")
         } else if fromDamaged.accounts > 0 {
-            let found = "\(fromDamaged.accounts) account\(fromDamaged.accounts == 1 ? "" : "s") and \(fromDamaged.items) item\(fromDamaged.items == 1 ? "" : "s")"
+            let found = "\(counted(fromDamaged.accounts, "account")) and \(counted(fromDamaged.items, "item"))"
             databaseHealth = (.warning, Self.databaseSalvaged, "No usable backup was found, so \(found) were recovered from the damaged file. Some may be missing; check your calendars and contacts.")
             record(.warning, "No usable backup was found; recovered \(found) from the damaged file.")
         } else {
@@ -846,8 +638,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             if store != nil { return }
         }
         if store?.isInPlace == false { reopenDatabase(); return }
-        httpsServer?.stop()
-        httpsServer = nil
+        stopSecureServer()
         if store == nil {
             openStore()
             // It still can't be opened, and trying again hasn't helped: go back to a backup.
@@ -873,8 +664,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
     /// Closes the database and opens it again, recovering it if need be. The server is
     /// replaced along with it, because its handler belongs to the one that was closed.
     private func reopenDatabase() {
-        httpsServer?.stop()
-        httpsServer = nil
+        stopSecureServer()
         store?.close()
         store = nil
         openStore()
@@ -903,8 +693,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         do {
             guard try thoroughly ? store.integrityCheck() : store.quickCheck() else {
                 if rebuilt(store) { return }
-                httpsServer?.stop()
-                httpsServer = nil
+                stopSecureServer()
                 recoverDatabase(reason: reason)
                 startServers()
                 return
@@ -931,7 +720,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             openStore()
             // A listener left from before the store closed (a restore or recovery that
             // couldn't reopen it) still serves the closed store's handler; replace it.
-            if self.store != nil { httpsServer?.stop(); httpsServer = nil }
+            if self.store != nil { stopSecureServer() }
             return
         }
         let daily = lastFullCheck.map { Date().timeIntervalSince($0) > 86_400 || $0 > Date() } ?? true
@@ -1075,8 +864,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
                 // authority), so the dashboard mustn't keep showing that answer.
                 trustCheck = nil
                 if httpsServer != nil {
-                    httpsServer?.stop()
-                    httpsServer = nil
+                    stopSecureServer()
                     startServers()
                 }
                 log("Server certificate for \((names + addresses).joined(separator: ", ")), valid until \(issued.notAfter.formatted(.iso8601))")
@@ -1155,6 +943,22 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         }
     }
 
+    /// `startServers` then makes a new one, with the database and certificate of the moment.
+    private func stopSecureServer() {
+        httpsServer?.stop()
+        httpsServer = nil
+    }
+
+    private func stopSetupServer() {
+        httpServer?.stop()
+        httpServer = nil
+    }
+
+    private func stopServers() {
+        stopSecureServer()
+        stopSetupServer()
+    }
+
     private func observe(_ server: HTTPServer, key: String) {
         server.onStateChange.withLock { handler in
             handler = { [weak self, weak server] state in
@@ -1225,10 +1029,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
     private func restartServers() {
         // Whatever the restart was for, large transfers are checked again soon after.
         deliveryTestDue = true
-        httpsServer?.stop()
-        httpServer?.stop()
-        httpsServer = nil
-        httpServer = nil
+        stopServers()
         restartAttempts = [:]
         startServers()
     }
@@ -1438,7 +1239,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             + "failed checks: \(probeFailures) server, \(setupProbeFailures) setup, \(deliveryFailures) transfer; network address \(network.primaryLANAddress ?? "none") \(access); "
             + "Bonjour \(bonjour.status.current.registered) of 2\(bonjour.status.current.error.map { " (\($0))" } ?? ""); "
             + "database \(databaseHealth.1) (\(databaseSizes)), \(dirty.current ? "changed since the last backup" : "backed up"); "
-            + "last backup \(backups.latest.map { $0.date.formatted(.iso8601) } ?? "none"); \(freeSpace.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "unknown") free; "
+            + "last backup \(backups.latest.map { $0.date.formatted(.iso8601) } ?? "none"); \(freeSpace.map { $0.byteString } ?? "unknown") free; "
             + "\(faults.faults.count) faults; kept awake: \(configuration.keepAwake)"
     }
 
@@ -1453,7 +1254,6 @@ public final class Supervisor: @unchecked Sendable, Loggable {
 
     private func performBackup(kind: String) {
         guard let store else { return }
-        lastBackupAttempt = Date()
         do {
             dirty.withLock { $0 = false }
             func prune() { backups.prune(hourly: configuration.hourlyBackupsToKeep, daily: configuration.dailyBackupsToKeep) }
@@ -1487,7 +1287,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
     private func probe(then waiter: (@Sendable () -> Void)? = nil) {
         if let waiter { probeWaiters.append(waiter) }
         guard !probeInFlight else { return }
-        guard running, let port = activeHTTPSPort, let authority else { finishProbeWaiters(); return }
+        guard running, let port = activeHTTPSPort, let authority else { finish(\.probeWaiters); return }
         probeInFlight = true
         let setupPort = activeHTTPPort
         let address = network.primaryLANAddress
@@ -1504,10 +1304,12 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         }
     }
 
-    private func finishProbeWaiters() {
-        let waiters = probeWaiters
-        probeWaiters = []
-        for waiter in waiters { waiter() }
+    /// Tells whoever asked for a check that it's over.
+    private func finish(_ waiters: ReferenceWritableKeyPath<Supervisor, [@Sendable () -> Void]>) {
+        // Taken out first: one may ask for the next check.
+        let finished = self[keyPath: waiters]
+        self[keyPath: waiters] = []
+        for waiter in finished { waiter() }
     }
 
     private func setupProbeFinished(port: UInt16, answered: Bool) {
@@ -1515,8 +1317,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         setupProbeFailures = answered ? 0 : setupProbeFailures + 1
         guard Self.shouldRestart(afterFailures: setupProbeFailures) else { return }
         record(.warning, "The device setup service stopped answering; restarting it.")
-        httpServer?.stop()
-        httpServer = nil
+        stopSetupServer()
         startServers()
     }
 
@@ -1528,7 +1329,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
 
     private func probeFinished(port: UInt16, loopback: Bool, address: String?, lan: Bool?) {
         probeInFlight = false
-        defer { finishProbeWaiters() }
+        defer { finish(\.probeWaiters) }
         // A restart or port change while the probe ran makes its answer stale.
         guard running, activeHTTPSPort == port else { changed(); return }
         if loopback {
@@ -1690,7 +1491,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             fault(.slowRequest, "\(request) took \(entry.milliseconds / 1000) s to answer.")
         }
         if repeats.observe(entry) {
-            let size = ByteCountFormatter.string(fromByteCount: Int64(entry.bytes), countStyle: .file)
+            let size = entry.bytes.byteString
             fault(.repeatedDownload, "A device at \(entry.remoteAddress) downloaded \(entry.path) (\(size)) \(RepeatDetector.threshold) times in \(Int(RepeatDetector.window / 60)) minutes. It may not be accepting what it receives.")
         }
     }
@@ -1704,7 +1505,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
     private func testDelivery(then waiter: (@Sendable () -> Void)? = nil) {
         if let waiter { deliveryWaiters.append(waiter) }
         guard !deliveryInFlight else { return }
-        guard running, let port = activeHTTPSPort, let authority else { finishDeliveryWaiters(); return }
+        guard running, let port = activeHTTPSPort, let authority else { finish(\.deliveryWaiters); return }
         deliveryInFlight = true
         deliveryTestDue = false
         let host = networkAccessible == true ? network.primaryLANAddress ?? "127.0.0.1" : "127.0.0.1"
@@ -1717,15 +1518,9 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         }
     }
 
-    private func finishDeliveryWaiters() {
-        let waiters = deliveryWaiters
-        deliveryWaiters = []
-        for waiter in waiters { waiter() }
-    }
-
     private func deliveryFinished(port: UInt16, host: String, failure: String?) {
         deliveryInFlight = false
-        defer { finishDeliveryWaiters(); changed() }
+        defer { finish(\.deliveryWaiters); changed() }
         guard running, activeHTTPSPort == port else { return }
         // A test that couldn't reach the server at all is the reachability check's to report.
         if failure != nil, probeFailures > 0 || (host != "127.0.0.1" && networkAccessible == false) { return }
@@ -1798,11 +1593,10 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try Verifier.run(handler: handler, store: store) }
             if case .success(let report) = result {
-                let items = "\(report.itemCount) item\(report.itemCount == 1 ? "" : "s") in \(report.results.count) collection\(report.results.count == 1 ? "" : "s")"
                 if report.isClean {
-                    self?.record(.success, "Verified \(items): everything matches what devices see.")
+                    self?.record(.success, "Verified \(report.scope): everything matches what devices see.")
                 } else {
-                    self?.record(.warning, "Verify Data found \(report.problemCount) problem\(report.problemCount == 1 ? "" : "s") in \(items).")
+                    self?.record(.warning, "Verify Data found \(counted(report.problemCount, "problem")) in \(report.scope).")
                 }
             } else if case .failure(let error) = result {
                 self?.record(.error, "Verify Data couldn't finish: \(error)")
@@ -1991,7 +1785,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         guard let store = sync({ store }) else { throw AccountError.notReady }
         guard let user = try store.user(named: username), let collection = try store.collection(id: collectionID) else { throw StoreError.notFound }
         guard try store.setShare(of: collectionID, with: user.id, access: access) else { return }
-        let name = collection.displayName.isEmpty ? collection.uri : collection.displayName
+        let name = collection.name
         switch access {
         case .edit?: record(.info, "Shared “\(name)” with “\(user.username)”, who can edit it.")
         case .view?: record(.info, "Shared “\(name)” with “\(user.username)” for viewing only.")
@@ -2059,7 +1853,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         let (hostname, port) = sync { (deviceHostname, secure ? activeHTTPSPort : activeHTTPPort) }
         guard let port else { return nil }
         let token = enrollment.issueToken(for: username)
-        return URL(string: "\(secure ? "https" : "http")://\(EnrollmentHandler.bracketed(hostname)):\(port)/enroll/\(token.token)")
+        return URL(string: "\(secure ? "https" : "http")://\(URLPath.host(hostname)):\(port)/enroll/\(token.token)")
     }
 
     public var authorityCertificate: Data? { sync { authority?.certificateDER } }
@@ -2082,7 +1876,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
                     throw SafetyBackupError(undone: "restored", reason: lastBackupError)
                 }
             }
-            httpsServer?.stop(); httpsServer = nil
+            stopSecureServer()
             store?.checkpoint()
             store?.close()
             store = nil
@@ -2116,7 +1910,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
 
     /// Notes an export once the app has put the files where the user asked.
     public func noteExport(of count: Int, to folder: String) {
-        record(.success, "Exported \(count) file\(count == 1 ? "" : "s"), one for each calendar, reminders list, and address book, to \(folder).")
+        record(.success, "Exported \(counted(count, "file")), one for each calendar, reminders list, and address book, to \(folder).")
     }
 
     // MARK: Snapshot
@@ -2135,7 +1929,6 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             snapshot.certificateNames = (serverCertificate?.names ?? []) + (serverCertificate?.addresses ?? [])
             snapshot.certificateExpiry = serverCertificate?.notAfter
             snapshot.lockedOutAddresses = authenticator?.lockedOutAddresses ?? []
-            snapshot.dataDirectory = paths.base
             snapshot.trustedOnThisMac = trustedOnThisMac()
             snapshot.health = health()
             return snapshot
@@ -2162,26 +1955,25 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         let connections = httpsServer?.connectionCount ?? 0
         switch httpsServer?.state.current {
         case .ready(let port)? where probeFailures >= 2:
-            items.append(.init(id: "server", title: "Calendar & Contacts Server", symbol: "server.rack", state: .error,
+            items.append(.card("server", state: .error,
                                summary: "Not answering on port \(port)",
                                detail: "It's open, but CalShare's own checks get no answer. It's restarted automatically, less often each time.",
                                fix: .restartServer, fixTitle: "Restart"))
         case nil where store == nil && databaseHealth.0 == .error:
-            items.append(.init(id: "server", title: "Calendar & Contacts Server", symbol: "server.rack", state: .working,
+            items.append(.card("server", state: .working,
                                summary: "Waiting for the database", detail: "It starts once the database can be opened."))
         case .ready(let port)?:
-            items.append(.init(id: "server", title: "Calendar & Contacts Server", symbol: "server.rack", state: .ok,
+            items.append(.card("server", state: .ok,
                                summary: "Running on port \(port)",
-                               detail: "\(connections) open connection\(connections == 1 ? "" : "s"). Restarts automatically if it stops.",
+                               detail: "\(counted(connections, "open connection")). Restarts automatically if it stops.",
                                fix: .restartServer, fixTitle: "Restart"))
         case .failed(let message, let inUse)?:
-            items.append(.init(id: "server", title: "Calendar & Contacts Server", symbol: "server.rack", state: .error,
+            items.append(.card("server", state: .error,
                                summary: inUse ? "Port \(configuration.httpsPort) is in use" : "Stopped", detail: message,
                                fix: inUse ? .useNextFreePort : .restartServer, fixTitle: inUse ? "Use Another Port" : "Restart"))
         default:
             let failing = restartAttempts["https", default: 0] > 0
-            items.append(.init(id: "server", title: "Calendar & Contacts Server", symbol: "server.rack",
-                               state: failing ? .error : .working,
+            items.append(.card("server", state: failing ? .error : .working,
                                summary: failing ? "Retrying (attempt \(restartAttempts["https", default: 0]))" : "Starting…",
                                detail: failing ? "Port \(configuration.httpsPort) could not be opened." : nil,
                                fix: failing ? .useNextFreePort : nil, fixTitle: failing ? "Use Another Port" : nil))
@@ -2193,12 +1985,12 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         // or Calendar and Contacts refuse every connection.
         let macUsesServer = configuration.thisMacEnrolled || localMacClientSeen
         if certificateHealth.0 == .ok, trustCheck?.trusted == false, macUsesServer {
-            items.append(.init(id: "certificate", title: "Secure Connection", symbol: "lock.shield", state: .error,
+            items.append(.card("certificate", state: .error,
                                summary: "Not Trusted on This Mac",
                                detail: "Calendar and Contacts on this Mac refuse the connection until CalShare's certificate authority is trusted.",
                                fix: .trustOnThisMac, fixTitle: "Trust…"))
         } else {
-            items.append(.init(id: "certificate", title: "Secure Connection", symbol: "lock.shield", state: certificateHealth.0,
+            items.append(.card("certificate", state: certificateHealth.0,
                                summary: certificateHealth.1, detail: certificateHealth.2,
                                fix: .reissueCertificate, fixTitle: "Renew Now"))
         }
@@ -2207,28 +1999,28 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         if httpsServer.map({ if case .ready = $0.state.current { true } else { false } }) == true, let lan = network.primaryLANAddress {
             switch networkAccessible {
             case true?:
-                items.append(.init(id: "access", title: "Network Access", symbol: "network.badge.shield.half.filled", state: .ok,
+                items.append(.card("access", state: .ok,
                                    summary: "Reachable from other devices",
                                    detail: "The server answers at \(lan), the address other devices on the network use. Checked every 20 seconds from this Mac, so it can't show a problem on the network itself.",
                                    fix: .checkNetworkAccess, fixTitle: "Check Now"))
             case false?:
-                items.append(.init(id: "access", title: "Network Access", symbol: "network.badge.shield.half.filled", state: .error,
+                items.append(.card("access", state: .error,
                                    summary: "Incoming connections are blocked",
                                    detail: "Connections to \(lan) are refused before they reach CalShare, usually by a firewall such as Little Snitch. Allow incoming connections for CalShare Helper; the Devices page has the steps.",
                                    fix: .checkNetworkAccess, fixTitle: "Check Now"))
             case nil:
-                items.append(.init(id: "access", title: "Network Access", symbol: "network.badge.shield.half.filled", state: .working,
-                                   summary: "Checking…", detail: nil))
+                items.append(.card("access", state: .working,
+                                   summary: "Checking…"))
             }
         } else if network.primaryLANAddress == nil {
             // Always reported, so the dashboard's cards never shift as one comes and goes.
-            items.append(.init(id: "access", title: "Network Access", symbol: "network.badge.shield.half.filled", state: .off,
+            items.append(.card("access", state: .off,
                                summary: "No local network",
                                detail: network.tailscaleAddress == nil ? "Checked again once this Mac is on a network."
                                    : "This Mac is only on Tailscale, and this check covers the local network."))
         } else {
-            items.append(.init(id: "access", title: "Network Access", symbol: "network.badge.shield.half.filled", state: .working,
-                               summary: "Waiting for the server…", detail: nil))
+            items.append(.card("access", state: .working,
+                               summary: "Waiting for the server…"))
         }
 
         items.append(deliveryHealth())
@@ -2237,27 +2029,26 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         let name = deviceHostname
         let lan = network.primaryLANAddress
         if let host = disconnectedTailscaleHost {
-            items.append(.init(id: "network", title: "Network Name", symbol: "network", state: .error,
+            items.append(.card("network", state: .error,
                                summary: Self.tailscaleDisconnected,
                                detail: "Devices use \(host), so they can't sync until Tailscale is connected on this Mac."))
         } else if let lost = lostTailscaleAddress, let current = network.tailscaleAddress {
-            items.append(.init(id: "network", title: "Network Name", symbol: "network", state: .error,
+            items.append(.card("network", state: .error,
                                summary: "Tailscale address changed to \(current)",
                                detail: "Devices use \(lost), so they can't sync. Select the new address under “Server identity” in Settings, then set up each device again."))
         } else if let lost = lostDeviceAddress, let lan {
             // Every device was set up with an address this Mac no longer has.
-            items.append(.init(id: "network", title: "Network Name", symbol: "network", state: .error,
+            items.append(.card("network", state: .error,
                                summary: "IP address changed to \(lan)",
                                detail: "Devices use \(lost), so they can't sync. Reserve \(lost) for this Mac on your router, or switch to the .local name and set up each device again.",
                                fix: usesLocalNameAvailable ? .useLocalName : nil, fixTitle: "Use .local Name"))
         } else if let change = addressChange, usesLocalName {
-            items.append(.init(id: "network", title: "Network Name", symbol: "network", state: .notice,
+            items.append(.card("network", state: .notice,
                                summary: "IP address changed to \(change.to)",
                                detail: "Was \(change.from). Devices use \(name), so they keep syncing; anything set up with the old IP address by hand needs the new one.",
                                fix: .acknowledgeAddressChange, fixTitle: "OK"))
         } else {
-            items.append(.init(id: "network", title: "Network Name", symbol: "network",
-                               state: lan == nil && network.tailscaleAddress == nil ? .warning : .ok,
+            items.append(.card("network", state: lan == nil && network.tailscaleAddress == nil ? .warning : .ok,
                                summary: name,
                                detail: lan.map { "This Mac is at \($0) on the local network\(network.tailscaleAddress.map { " and \($0) on Tailscale" } ?? "")." }
                                    ?? network.tailscaleAddress.map { "This Mac is at \($0) on Tailscale, with no local network connection." }
@@ -2266,11 +2057,11 @@ public final class Supervisor: @unchecked Sendable, Loggable {
 
         // Database
         if diskIsLow, databaseHealth.0 == .ok {
-            items.append(.init(id: "database", title: "Database", symbol: "cylinder.split.1x2", state: .warning, summary: Self.diskAlmostFull,
+            items.append(.card("database", state: .warning, summary: Self.diskAlmostFull,
                                detail: "Once this Mac's disk is full, changes from devices and backups can't be saved. Free up some space.",
                                fix: .repairDatabase, fixTitle: "Check Again"))
         } else {
-            items.append(.init(id: "database", title: "Database", symbol: "cylinder.split.1x2", state: databaseHealth.0,
+            items.append(.card("database", state: databaseHealth.0,
                                summary: databaseHealth.1, detail: databaseHealth.2,
                                fix: databaseHealth.0 == .ok ? nil : .repairDatabase, fixTitle: "Check & Repair"))
         }
@@ -2278,16 +2069,16 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         // Backups
         let latest = backups.latest
         if let lastBackupError {
-            items.append(.init(id: "backups", title: "Backups", symbol: "clock.arrow.circlepath", state: .error,
+            items.append(.card("backups", state: .error,
                                summary: "Last backup failed", detail: lastBackupError, fix: .backupNow, fixTitle: "Try Again"))
         } else if let latest {
             let stale = Date().timeIntervalSince(latest.date) > 3 * 86_400 && dirty.current
-            items.append(.init(id: "backups", title: "Backups", symbol: "clock.arrow.circlepath", state: stale ? .warning : .ok,
+            items.append(.card("backups", state: stale ? .warning : .ok,
                                summary: "Last backup \(latest.date.relative)",
                                detail: "Automatic, hourly while things change. Keeps \(configuration.hourlyBackupsToKeep) hourly and \(configuration.dailyBackupsToKeep) daily copies.",
                                fix: .backupNow, fixTitle: "Back Up Now"))
         } else {
-            items.append(.init(id: "backups", title: "Backups", symbol: "clock.arrow.circlepath", state: .off,
+            items.append(.card("backups", state: .off,
                                summary: "No backups yet", detail: "The first backup is taken once there is data to protect.",
                                fix: .backupNow, fixTitle: "Back Up Now"))
         }
@@ -2295,12 +2086,12 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         // Accounts
         // Not being able to read the accounts isn't having none.
         guard let userCount = try? store?.users().count else {
-            items.append(.init(id: "accounts", title: "Accounts & Sign-In", symbol: "person.2", state: .working, summary: "Waiting for the database"))
+            items.append(.card("accounts", state: .working, summary: "Waiting for the database"))
             return items
         }
         let lockedOut = authenticator?.lockedOutAddresses ?? []
-        items.append(.init(id: "accounts", title: "Accounts & Sign-In", symbol: "person.2", state: userCount == 0 ? .warning : (lockedOut.isEmpty ? .ok : .warning),
-                           summary: userCount == 0 ? "No accounts yet" : (lockedOut.isEmpty ? "\(userCount) account\(userCount == 1 ? "" : "s")" : "Blocked \(lockedOut.count) address\(lockedOut.count == 1 ? "" : "es") after failed sign-ins"),
+        items.append(.card("accounts", state: userCount == 0 ? .warning : (lockedOut.isEmpty ? .ok : .warning),
+                           summary: userCount == 0 ? "No accounts yet" : (lockedOut.isEmpty ? counted(userCount, "account") : "Blocked \(counted(lockedOut.count, "address", plural: "addresses")) after failed sign-ins"),
                            detail: lockedOut.isEmpty ? "Passwords are stored as salted PBKDF2 hashes. Repeated failed sign-ins are blocked." : lockedOut.joined(separator: ", "),
                            fix: lockedOut.isEmpty ? nil : .clearLockouts, fixTitle: "Unblock"))
         return items
@@ -2310,7 +2101,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
     /// only devices being set up need. Those already set up sync without either.
     private func setupHealth() -> ComponentHealth {
         func card(_ state: HealthState, _ summary: String, _ detail: String?, _ fix: FixAction? = nil, _ fixTitle: String? = nil) -> ComponentHealth {
-            .init(id: "setup", title: "Device Setup & Discovery", symbol: "qrcode", state: state,
+            .card("setup", state: state,
                   summary: summary, detail: detail, fix: fix, fixTitle: fixTitle)
         }
         let announces = options.advertiseBonjour && configuration.bonjourEnabled
@@ -2337,7 +2128,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
     /// anything else that went wrong that no other card reports.
     private func deliveryHealth() -> ComponentHealth {
         func card(_ state: HealthState, _ summary: String, _ detail: String?, _ fix: FixAction?, _ fixTitle: String?) -> ComponentHealth {
-            .init(id: "delivery", title: "Sync Reliability", symbol: "arrow.down.circle.dotted", state: state,
+            .card("delivery", state: state,
                   summary: summary, detail: detail, fix: fix, fixTitle: fixTitle)
         }
         var ledger = faults
@@ -2354,7 +2145,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
             // what a restart fixes.
             let persisting = lastFaultRestart.map { restart in recent.lazy.filter { $0.kind.restartMayHelp && $0.date > restart }.count >= FaultLedger.burstCount } ?? false
             return card(persisting ? .error : .warning,
-                        "\(count) problem\(count == 1 ? "" : "s") in the last day",
+                        "\(counted(count, "problem")) in the last day",
                         "Latest, \(latest.date.relative): \(latest.message)" + (count > 1 ? " The Activity page has the rest." : ""),
                         .dismissFaults, "Dismiss")
         }
@@ -2366,150 +2157,5 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         return card(.ok, "Responses arrive in full",
                     "A 2 MB test transfer \(over) arrived intact \(test.date.relative). Cut-off responses and unexpected errors show here.",
                     .testDelivery, "Test Now")
-    }
-}
-
-// MARK: - Helpers
-
-public enum PortFinder {
-    public static func isFree(_ port: UInt16) -> Bool {
-        let socketFD = socket(AF_INET6, SOCK_STREAM, 0)
-        guard socketFD >= 0 else { return false }
-        defer { close(socketFD) }
-        var no: Int32 = 0
-        var yes: Int32 = 1
-        unsafe setsockopt(socketFD, IPPROTO_IPV6, IPV6_V6ONLY, &no, socklen_t(MemoryLayout<Int32>.size))
-        // SO_REUSEADDR ignores connections lingering in TIME_WAIT, but still fails against a live listener.
-        unsafe setsockopt(socketFD, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
-        var address = sockaddr_in6()
-        address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
-        address.sin6_family = sa_family_t(AF_INET6)
-        address.sin6_port = port.bigEndian
-        address.sin6_addr = in6addr_any
-        let result = unsafe withUnsafePointer(to: &address) { pointer in
-            unsafe pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { unsafe bind(socketFD, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) }
-        }
-        return result == 0
-    }
-
-    public static func nextFree(after port: UInt16, avoiding: Set<UInt16> = []) -> UInt16 {
-        var candidate = port
-        for _ in 0..<200 {
-            candidate = candidate >= 65_000 ? 8_000 : candidate + 1
-            if !avoiding.contains(candidate), isFree(candidate) { return candidate }
-        }
-        return port
-    }
-}
-
-/// A synchronous HTTPS GET to the local server that trusts only CalShare's authority.
-enum SelfProbe: Loggable {
-    static let logTag = "[SelfProbe]"
-    static let answer = "CalShare is running."
-
-    /// Asks the setup listener for a sign of life. Straight over TCP: App Transport Security
-    /// would refuse it to URLSession.
-    static func plain(port: UInt16, token: String, timeout: TimeInterval = 10) -> Bool {
-        guard let port = NWEndpoint.Port(rawValue: port) else { return false }
-        let connection = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
-        defer { connection.cancel() }
-        let semaphore = DispatchSemaphore(value: 0)
-        let ok = Locked(false)
-        let reason = Locked("no answer within \(Int(timeout)) s")
-        connection.stateUpdateHandler = { if case .failed(let error) = $0 { reason.withLock { $0 = "\(error)" }; semaphore.signal() } }
-        connection.start(queue: DispatchQueue(label: "CalShare.SetupProbe"))
-        connection.send(content: Data("GET / HTTP/1.1\r\nHost: localhost\r\n\(tokenHeader): \(token)\r\nConnection: close\r\n\r\n".utf8), completion: .contentProcessed { _ in })
-        connection.receive(minimumIncompleteLength: 12, maximumLength: 4_096) { data, _, _, _ in
-            ok.withLock { $0 = data?.starts(with: Data("HTTP/1.1 200".utf8)) == true }
-            semaphore.signal()
-        }
-        _ = semaphore.wait(timeout: .now() + timeout)
-        if !ok.current { log("Checking the setup service on port \(port) failed: \(reason.current)", level: .warning) }
-        return ok.current
-    }
-
-    static let deliveryPath = "/.calshare/delivery-test"
-    static let tokenHeader = "X-CalShare-Probe"
-    /// Larger than the listing that once arrived cut off. Patterned, so a piece that arrives
-    /// out of place doesn't match either.
-    static let deliveryBody: Data = {
-        var state: UInt32 = 0x9E37_79B9
-        return Data((0..<(2 * 1024 * 1024)).map { _ in
-            state ^= state << 13; state ^= state >> 17; state ^= state << 5
-            return UInt8(truncatingIfNeeded: state)
-        })
-    }()
-    static let deliveryResponse = HTTPResponse(status: 200, headers: HTTPHeaders([("Content-Type", "application/octet-stream"),
-                                                                                  ("Cache-Control", "no-store")]),
-                                               body: deliveryBody)
-
-    /// Downloads the test body; nil when every byte arrived, otherwise what went wrong.
-    static func delivery(host: String, port: UInt16, authorityDER: Data, token: String, timeout: TimeInterval = 30) -> String? {
-        guard let authority = SecCertificateCreateWithData(nil, authorityDER as CFData),
-              let url = URL(string: "https://\(host.contains(":") ? "[\(host)]" : host):\(port)\(deliveryPath)") else { return "the test couldn't be set up" }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = timeout
-        let session = URLSession(configuration: configuration, delegate: Delegate(authority: authority), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        var request = URLRequest(url: url)
-        request.setValue(token, forHTTPHeaderField: tokenHeader)
-        let semaphore = DispatchSemaphore(value: 0)
-        let failure = Locked<String?>("it timed out")
-        session.dataTask(with: request) { data, response, error in
-            let status = (response as? HTTPURLResponse)?.statusCode
-            let expected = deliveryBody.count
-            failure.withLock {
-                if let error { $0 = error.localizedDescription }
-                else if status != 200 { $0 = "status \(status.map(String.init) ?? "none")" }
-                else if let data, data.count != expected {
-                    $0 = "\(ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)) of \(ByteCountFormatter.string(fromByteCount: Int64(expected), countStyle: .file)) arrived"
-                } else if data != deliveryBody { $0 = "the bytes that arrived didn't match what was sent" }
-                else { $0 = nil }
-            }
-            semaphore.signal()
-        }.resume()
-        _ = semaphore.wait(timeout: .now() + timeout + 1)
-        return failure.current
-    }
-
-    final class Delegate: NSObject, URLSessionDelegate, @unchecked Sendable {
-        let authority: SecCertificate
-        init(authority: SecCertificate) { self.authority = authority }
-
-        func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
-                        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-            guard let trust = challenge.protectionSpace.serverTrust else { completionHandler(.cancelAuthenticationChallenge, nil); return }
-            SecTrustSetAnchorCertificates(trust, [authority] as CFArray)
-            SecTrustSetAnchorCertificatesOnly(trust, true)
-            if SecTrustEvaluateWithError(trust, nil) {
-                completionHandler(.useCredential, URLCredential(trust: trust))
-            } else {
-                completionHandler(.cancelAuthenticationChallenge, nil)
-            }
-        }
-    }
-
-    static func run(host: String = "127.0.0.1", port: UInt16, authorityDER: Data, token: String = "", timeout: TimeInterval = 10) -> Bool {
-        guard let authority = SecCertificateCreateWithData(nil, authorityDER as CFData),
-              let url = URL(string: "https://\(host.contains(":") ? "[\(host)]" : host):\(port)/") else { return false }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = timeout
-        let session = URLSession(configuration: configuration, delegate: Delegate(authority: authority), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        let semaphore = DispatchSemaphore(value: 0)
-        let ok = Locked(false)
-        var request = URLRequest(url: url)
-        request.setValue(token, forHTTPHeaderField: tokenHeader)
-        let reason = Locked("no answer within \(Int(timeout)) s")
-        session.dataTask(with: request) { _, response, error in
-            let status = (response as? HTTPURLResponse)?.statusCode
-            ok.withLock { $0 = status == 200 }
-            // The reason macOS gives is under its own error: a refused, reset, or unanswered connection.
-            reason.withLock { $0 = error.map { "\(($0 as NSError).domain) \(($0 as NSError).code), \((($0 as NSError).userInfo[NSUnderlyingErrorKey] as? NSError).map { "\($0.domain) \($0.code) \($0.userInfo)" } ?? $0.localizedDescription)" } ?? "status \(status ?? 0)" }
-            semaphore.signal()
-        }.resume()
-        _ = semaphore.wait(timeout: .now() + timeout + 1)
-        if !ok.current { log("Checking \(host):\(port) failed: \(reason.current)", level: .warning) }
-        return ok.current
     }
 }

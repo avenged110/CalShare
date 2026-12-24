@@ -113,6 +113,11 @@ public struct ConfigurationStore: Sendable {
 
     public init(url: URL) { self.url = url }
 
+    /// The settings as they are on disk, for whoever can't ask the Supervisor. Repairs nothing.
+    public static func saved(at url: URL) -> ServerConfiguration? {
+        (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(ServerConfiguration.self, from: $0) }
+    }
+
     /// The last settings saved, for when the file itself is damaged or gone.
     var copyURL: URL { url.deletingPathExtension().appendingPathExtension("copy.json") }
 

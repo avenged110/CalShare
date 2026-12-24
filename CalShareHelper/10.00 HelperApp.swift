@@ -145,7 +145,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, Loggable {
     /// until CalShare says otherwise: taking over an older version's data is what comes next, and
     /// the one thing a log would be missed for.
     nonisolated private static func readLoggingSetting(_ paths: CalSharePaths) {
-        let saved = (try? Data(contentsOf: paths.configuration)).flatMap { try? JSONDecoder().decode(ServerConfiguration.self, from: $0) }
+        let saved = ConfigurationStore.saved(at: paths.configuration)
         debugLogging.withLock { $0 = saved?.debugLogging ?? true }
         isUndecided.withLock { $0 = saved == nil }
     }

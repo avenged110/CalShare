@@ -56,8 +56,12 @@ final class ProblemNotifier: NSObject, UNUserNotificationCenterDelegate, Loggabl
         }
     }
 
-    nonisolated private static func add(_ content: UNNotificationContent, as id: String) {
-        let title = content.title
+    /// One notification per `id`: a newer one replaces the older.
+    nonisolated private static func post(_ title: String, _ body: String, as id: String, sound: Bool = true) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = sound ? .default : nil
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { error in
             if let error { log("Couldn't post “\(title)”: \(error)", level: .warning) } else { log("Posted “\(title)” (\(id))") }
         }
@@ -97,23 +101,14 @@ final class ProblemNotifier: NSObject, UNUserNotificationCenterDelegate, Loggabl
     /// nothing is posted, as with every other problem.
     nonisolated static func postStall() {
         guard isWanted.current else { return }
-        let content = UNMutableNotificationContent()
-        content.title = "CalShare Helper Isn't Responding"
-        content.body = "Devices may not be able to sync, and restarting it didn't help. Restarting this Mac may fix it."
-        content.sound = .default
-        add(content, as: stallID)
+        post("CalShare Helper Isn't Responding", "Devices may not be able to sync, and restarting it didn't help. Restarting this Mac may fix it.", as: stallID)
     }
 
     /// Posted before the server starts, so whether notifications are wanted isn't known yet
     /// except from the saved settings.
     func postRepeatedCrashes() {
-        let saved = (try? Data(contentsOf: CalSharePaths.helper.configuration)).flatMap { try? JSONDecoder().decode(ServerConfiguration.self, from: $0) }
-        guard let saved, saved.setupCompleted, saved.notifyAboutProblems else { return }
-        let content = UNMutableNotificationContent()
-        content.title = "CalShare Helper Keeps Quitting"
-        content.body = "Devices can't sync while it isn't running. It will keep trying to start again."
-        content.sound = .default
-        Self.add(content, as: "problem.crashes")
+        guard let saved = ConfigurationStore.saved(at: CalSharePaths.helper.configuration), saved.setupCompleted, saved.notifyAboutProblems else { return }
+        Self.post("CalShare Helper Keeps Quitting", "Devices can't sync while it isn't running. It will keep trying to start again.", as: "problem.crashes")
     }
 
     nonisolated static func withdrawStall() {
@@ -122,13 +117,8 @@ final class ProblemNotifier: NSObject, UNUserNotificationCenterDelegate, Loggabl
 
     private func post(_ item: ComponentHealth) {
         requestAuthorization()
-        let content = UNMutableNotificationContent()
         let (title, body) = Self.text(for: item)
-        content.title = title
-        content.body = body
-        content.sound = item.state == .error ? .default : nil
-        // One notification per component: a newer one replaces the older.
-        Self.add(content, as: "problem.\(item.id)")
+        Self.post(title, body, as: "problem.\(item.id)", sound: item.state == .error)
     }
 
     /// A notification says what is wrong and what it means for the devices, briefly. The

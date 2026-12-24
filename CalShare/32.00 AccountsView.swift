@@ -98,7 +98,7 @@ struct AccountCard: View {
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(.primary, Color.accentColor)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(account.displayName.isEmpty ? account.username : account.displayName)
+                    Text(account.name)
                         .font(.title3.weight(.semibold))
                     Text("Account name: \(account.username)")
                         .foregroundStyle(.secondary)
@@ -145,7 +145,7 @@ struct AccountCard: View {
                     CollectionRow(marker: Image(systemName: "person.crop.square").foregroundStyle(.secondary),
                                   name: collection.displayName.isEmpty ? "Contacts" : collection.displayName,
                                   kind: "Address book",
-                                  count: "\(collection.itemCount) contact\(collection.itemCount == 1 ? "" : "s")") { Text(verbatim: "") }
+                                  count: counted(collection.itemCount, "contact")) { Text(verbatim: "") }
                 }
             }
         }
@@ -193,7 +193,7 @@ extension CollectionRow where Marker == AnyView {
                   // Already in the name when it tells two apart.
                   owner: collection.membership.flatMap { collection.displayName.hasSuffix("(\($0.ownerName))") ? nil : $0.ownerName },
                   kind: collection.isRemindersList ? "Reminders list" : "Calendar",
-                  count: "\(collection.itemCount) item\(collection.itemCount == 1 ? "" : "s")",
+                  count: counted(collection.itemCount, "item"),
                   sharing: sharing)
     }
 }
@@ -301,8 +301,7 @@ struct NewAccountSheet: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 AccountFields(displayName: $displayName, username: $username, usernameEdited: $usernameEdited,
-                              password: $password, generatedPassword: generatedPassword, taken: taken,
-                              trailingFields: true)
+                              password: $password, generatedPassword: generatedPassword, taken: taken)
             }
             .padding(24)
             .onAppear { taken = model.accountNames }
@@ -323,11 +322,9 @@ struct NewAccountSheet: View {
         let (username, displayName) = (username, displayName)
         let password = AccountFields.effectivePassword(password, generated: generatedPassword)
         Task {
-            let created = await model.run("Couldn't Create the Account") { [server = model.server] in
-                try await server.createAccount(username: username, displayName: displayName, password: password)
-            }
+            let created = await model.createAccount(username: username, displayName: displayName, password: password)
             working = false
-            if created != nil {
+            if created {
                 dismiss()
                 onCreated(PasswordReveal(username: username, password: password, isNew: true))
             }
@@ -347,8 +344,6 @@ struct AccountFields: View {
     let generatedPassword: String
     /// Account names already in use.
     let taken: Set<String>
-    /// Right-aligns the text inside the fields (the setup assistant's layout).
-    var trailingFields = false
 
     /// `password` is what was typed; empty means the generated one is accepted. `taken`
     /// holds the account names already in use.
@@ -386,7 +381,7 @@ struct AccountFields: View {
                 TableRow("Full name") {
                     TextField("Full name", text: $displayName, prompt: Text("Jane Appleseed"))
                         .labelsHidden()
-                        .multilineTextAlignment(trailingFields ? .trailing : .leading)
+                        .multilineTextAlignment(.trailing)
                         .frame(width: 280)
                         .onChange(of: displayName) { _, new in
                             if !usernameEdited { username = Self.suggestedUsername(from: new) }
@@ -395,13 +390,13 @@ struct AccountFields: View {
                 TableRow("Account name") {
                     FilteredTextField(text: Binding(get: { username }, set: { username = $0; usernameEdited = true }),
                                       filter: .accountName, placeholder: "jane",
-                                      alignment: trailingFields ? .right : .natural)
+                                      alignment: .right)
                         .frame(width: 280)
                 }
                 TableRow("Password") {
                     TextField("Password", text: $password, prompt: Text(verbatim: generatedPassword))
                         .labelsHidden()
-                        .multilineTextAlignment(trailingFields ? .trailing : .leading)
+                        .multilineTextAlignment(.trailing)
                         .font(.body.monospaced())
                         .frame(width: 280)
                 }

@@ -28,12 +28,13 @@ struct HostAlert: Identifiable {
     var primary: Action?
     /// The button that only dismisses: "OK" for a notice, "Cancel" for a confirmation.
     var dismissTitle: String
-    /// Run when the dismiss button is chosen, to undo whatever led to the question.
+    /// Run when the dismiss button is chosen: to undo whatever led to the question, or to go
+    /// on after a notice.
     var cancel: (@MainActor () -> Void)?
 
-    /// A notice with a single OK button.
-    static func notice(_ title: String, _ message: String) -> HostAlert {
-        HostAlert(title: title, message: message, primary: nil, dismissTitle: "OK")
+    /// A notice with a single button.
+    static func notice(_ title: String, _ message: String, button: String = "OK", then: (@MainActor () -> Void)? = nil) -> HostAlert {
+        HostAlert(title: title, message: message, primary: nil, dismissTitle: button, cancel: then)
     }
 
     /// A question with a dismiss button and one action.
@@ -92,7 +93,7 @@ struct AlertHostView: View {
                     Button(primary.title, role: primary.role) { primary.perform() }
                         .keyboardShortcut(.defaultAction)
                 } else {
-                    Button(alert.dismissTitle) {}
+                    Button(alert.dismissTitle) { alert.cancel?() }
                         .keyboardShortcut(.defaultAction)
                 }
             } message: { alert in

@@ -66,13 +66,7 @@ public enum RandomToken {
 }
 
 public enum HTTPDate {
-    private static let formatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "GMT")
-        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
-        return formatter
-    }()
+    private static let formatter = DateFormatter.fixed("EEE, dd MMM yyyy HH:mm:ss 'GMT'")
     private static let lock = NSLock()
 
     public static func string(_ date: Date) -> String {
@@ -153,6 +147,9 @@ public enum URLPath {
         return result
     }
 
+    /// A name or address as a URL holds it: an IPv6 address goes in brackets.
+    public static func host(_ host: String) -> String { host.contains(":") ? "[\(host)]" : host }
+
     /// Percent-encodes a single path segment.
     public static func encode(_ segment: String) -> String {
         var allowed = CharacterSet.urlPathAllowed
@@ -165,6 +162,40 @@ public enum URLPath {
         let body = segments.map(encode).joined(separator: "/")
         if segments.isEmpty { return "/" }
         return "/" + body + (collection ? "/" : "")
+    }
+}
+
+/// "1 item", "2 items".
+public func counted(_ count: Int, _ noun: String, plural: String? = nil) -> String {
+    "\(count) \(count == 1 ? noun : plural ?? noun + "s")"
+}
+
+extension BinaryInteger {
+    /// A size as the Finder shows it: "2.1 MB".
+    public var byteString: String { ByteCountFormatter.string(fromByteCount: Int64(self), countStyle: .file) }
+}
+
+extension DateFormatter {
+    /// For dates a machine reads: the same whatever this Mac's language, calendar, and time zone.
+    static func fixed(_ format: String) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = format
+        return formatter
+    }
+}
+
+extension URL {
+    /// `name`, or "name 2", "name 3", and so on, whichever isn't in this folder yet.
+    func unused(_ name: String, extension suffix: String = "", isDirectory: Bool = false) -> URL {
+        let ending = suffix.isEmpty ? "" : ".\(suffix)"
+        var url = appendingPathComponent(name + ending, isDirectory: isDirectory), number = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = appendingPathComponent("\(name) \(number)\(ending)", isDirectory: isDirectory)
+            number += 1
+        }
+        return url
     }
 }
 

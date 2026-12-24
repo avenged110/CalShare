@@ -119,7 +119,7 @@ import Testing
             #expect(list.displayName == "Groceries")
             #expect(list.color == "#FF0000FF")
             #expect(list.description.isEmpty)
-            #expect(try house.store.deadProperties(collectionID: list.id).isEmpty)
+            #expect(try house.store.deadProperties(of: list).isEmpty)
         }
         // Clearing the name goes back to the owner's, which is followed from then on.
         _ = house.rename(house.bob, house.mount, "<d:displayname></d:displayname>")

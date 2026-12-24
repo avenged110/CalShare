@@ -12,6 +12,13 @@ import Foundation
 public enum CollectionKind: String, Sendable, Codable, CaseIterable {
     case calendar
     case addressBook = "addressbook"
+
+    /// The folder its homes are in: /dav/calendars/…
+    var folder: String { self == .calendar ? "calendars" : "addressbooks" }
+    /// The protocol's own namespace, and the prefix responses give it.
+    var namespace: String { self == .calendar ? NS.caldav : NS.carddav }
+    var prefix: String { self == .calendar ? "cal" : "card" }
+    var contentType: String { self == .calendar ? "text/calendar; charset=utf-8" : "text/vcard; charset=utf-8" }
 }
 
 public struct User: Sendable, Equatable, Identifiable {
@@ -20,6 +27,9 @@ public struct User: Sendable, Equatable, Identifiable {
     public var displayName: String
     public var passwordHash: String
     public var createdAt: Date
+
+    /// The name to show for the account.
+    var name: String { displayName.isEmpty ? username : displayName }
 }
 
 public struct DAVCollection: Sendable, Equatable, Identifiable {
@@ -40,6 +50,9 @@ public struct DAVCollection: Sendable, Equatable, Identifiable {
     /// it: `uri` is then its place in that account, and the name, color, and order are that
     /// account's own. The ID, sync token, and contents are the owner's.
     public var membership: ShareMembership?
+
+    /// What to call it in the dashboard, the log, and exports.
+    var name: String { displayName.isEmpty ? uri : displayName }
 }
 
 /// What an account may do with a collection shared with it.
@@ -155,18 +168,14 @@ public final class Store: @unchecked Sendable {
 
     /// Fast structural check; false means the file is damaged. Throws when the check itself
     /// couldn't run (a full disk, a read error), which says nothing about the file.
-    public func quickCheck() throws -> Bool {
-        do {
-            return try db.queryOne("PRAGMA quick_check")?.string("quick_check") == "ok"
-        } catch let error as SQLiteError where error.isCorruption {
-            return false
-        }
-    }
+    public func quickCheck() throws -> Bool { try passes("quick_check") }
 
     /// The whole check, indexes against tables included, as backups get it.
-    func integrityCheck() throws -> Bool {
+    func integrityCheck() throws -> Bool { try passes("integrity_check") }
+
+    private func passes(_ check: String) throws -> Bool {
         do {
-            return try db.queryOne("PRAGMA integrity_check")?.string("integrity_check") == "ok"
+            return try db.queryOne("PRAGMA \(check)")?.string(check) == "ok"
         } catch let error as SQLiteError where error.isCorruption {
             return false
         }
@@ -338,8 +347,7 @@ public final class Store: @unchecked Sendable {
             guard let row = try db.queryOne("SELECT data FROM resources WHERE id = ?", [.int(id)]),
                   let info = try? ICalendar.validate(row.data("data")) else { continue }
             try db.run("UPDATE resources SET first_occurrence = ?, last_occurrence = ? WHERE id = ?",
-                       [info.firstOccurrence.map { .double($0.timeIntervalSince1970) } ?? .null,
-                        info.lastOccurrence.map { .double($0.timeIntervalSince1970) } ?? .null, .int(id)])
+                       [.date(info.firstOccurrence), .date(info.lastOccurrence), .int(id)])
         }
     }
 
@@ -652,37 +660,25 @@ public final class Store: @unchecked Sendable {
     /// The custom properties of a collection as its reader sees them: a member of a share
     /// has its own.
     public func deadProperties(of collection: DAVCollection) throws -> [(namespace: String, name: String, xml: String)] {
-        guard let membership = collection.membership else { return try deadProperties(collectionID: collection.id) }
-        return try db.query("SELECT namespace, name, xml FROM share_properties WHERE share_id = ?", [.int(membership.id)])
+        let place = Self.deadPropertyPlace(of: collection)
+        return try db.query("SELECT namespace, name, xml FROM \(place.table) WHERE \(place.owner) = ?", [place.id])
             .map { ($0.string("namespace"), $0.string("name"), $0.string("xml")) }
     }
 
     public func setDeadProperty(of collection: DAVCollection, namespace: String, name: String, xml: String?) throws {
-        guard let membership = collection.membership else {
-            return try setDeadProperty(collectionID: collection.id, namespace: namespace, name: name, xml: xml)
-        }
+        let place = Self.deadPropertyPlace(of: collection)
         if let xml {
-            try db.run("INSERT OR REPLACE INTO share_properties (share_id, namespace, name, xml) VALUES (?, ?, ?, ?)",
-                       [.int(membership.id), .text(namespace), .text(name), .text(xml)])
+            try db.run("INSERT OR REPLACE INTO \(place.table) (\(place.owner), namespace, name, xml) VALUES (?, ?, ?, ?)",
+                       [place.id, .text(namespace), .text(name), .text(xml)])
         } else {
-            try db.run("DELETE FROM share_properties WHERE share_id = ? AND namespace = ? AND name = ?",
-                       [.int(membership.id), .text(namespace), .text(name)])
+            try db.run("DELETE FROM \(place.table) WHERE \(place.owner) = ? AND namespace = ? AND name = ?",
+                       [place.id, .text(namespace), .text(name)])
         }
     }
 
-    public func deadProperties(collectionID: Int64) throws -> [(namespace: String, name: String, xml: String)] {
-        try db.query("SELECT namespace, name, xml FROM dead_properties WHERE collection_id = ?", [.int(collectionID)])
-            .map { ($0.string("namespace"), $0.string("name"), $0.string("xml")) }
-    }
-
-    public func setDeadProperty(collectionID: Int64, namespace: String, name: String, xml: String?) throws {
-        if let xml {
-            try db.run("INSERT OR REPLACE INTO dead_properties (collection_id, namespace, name, xml) VALUES (?, ?, ?, ?)",
-                       [.int(collectionID), .text(namespace), .text(name), .text(xml)])
-        } else {
-            try db.run("DELETE FROM dead_properties WHERE collection_id = ? AND namespace = ? AND name = ?",
-                       [.int(collectionID), .text(namespace), .text(name)])
-        }
+    /// The table its custom properties are in, and what they belong to there.
+    private static func deadPropertyPlace(of collection: DAVCollection) -> (table: String, owner: String, id: SQLValue) {
+        collection.membership.map { ("share_properties", "share_id", .int($0.id)) } ?? ("dead_properties", "collection_id", .int(collection.id))
     }
 
     // MARK: Resources
@@ -697,15 +693,10 @@ public final class Store: @unchecked Sendable {
             modifiedAt: row.date("modified_at"))
     }
 
-    public func resources(collectionID: Int64) throws -> [DAVResource] {
-        try db.query("SELECT * FROM resources WHERE collection_id = ? ORDER BY uri", [.int(collectionID)]).map(resource(from:))
-    }
-
-    /// Every resource in a collection without its contents (`data` is empty), for listings
+    /// Every resource in a collection. Their `data` is empty unless `withContents`, for listings
     /// that report only metadata such as ETags.
-    public func resourcesWithoutData(collectionID: Int64) throws -> [DAVResource] {
-        try db.query("SELECT \(Self.metadataColumns) FROM resources WHERE collection_id = ? ORDER BY uri",
-                     [.int(collectionID)]).map(resource(from:))
+    public func resources(collectionID: Int64, withContents: Bool = true) throws -> [DAVResource] {
+        try resources(collectionID: collectionID, component: nil, overlapping: nil, nil, withContents: withContents)
     }
 
     /// Every column but the contents.
@@ -777,8 +768,7 @@ public final class Store: @unchecked Sendable {
                                            [.int(collectionID), .text(input.uid), .text(uri)]) {
                 throw StoreError.uidConflict(existingURI: clash.string("uri"))
             }
-            let first: SQLValue = input.firstOccurrence.map { .double($0.timeIntervalSince1970) } ?? .null
-            let last: SQLValue = input.lastOccurrence.map { .double($0.timeIntervalSince1970) } ?? .null
+            let first = SQLValue.date(input.firstOccurrence), last = SQLValue.date(input.lastOccurrence)
             let now = Date().timeIntervalSince1970
             if existing != nil {
                 try db.run("""
@@ -883,6 +873,10 @@ public final class Store: @unchecked Sendable {
     public func resourceCount(collectionID: Int64) -> Int {
         Int((try? db.queryOne("SELECT COUNT(*) AS n FROM resources WHERE collection_id = ?", [.int(collectionID)]))?.int("n") ?? 0)
     }
+}
+
+extension SQLValue {
+    static func date(_ date: Date?) -> SQLValue { date.map { .double($0.timeIntervalSince1970) } ?? .null }
 }
 
 extension SQLRow {
