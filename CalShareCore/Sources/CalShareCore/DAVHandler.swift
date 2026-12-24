@@ -39,10 +39,37 @@ public struct ClientRecord: Sendable, Equatable, Identifiable, Codable {
     public var username: String
     /// "iOS 18.6", "macOS 15.6", or the raw product token.
     public var platform: String
+    /// The system's build, such as "24H23"; nil if it wasn't given, or was recorded before
+    /// CalShare kept it.
+    public var build: String?
     /// The daemon or app making the request: "dataaccessd", "CalendarAgent", ...
     public var product: String
     public var remoteAddress: String
     public var lastSeen: Date
+}
+
+extension [ClientRecord] {
+    /// The same devices, with Reminders on a Mac shown as the Mac it is. It's built from the
+    /// iPad's, so it describes itself as "iOS" with macOS's version and build, while Calendar
+    /// and Contacts on the same Mac say "macOS". It's taken for a Mac's if a Mac has the same
+    /// version and build, as no iOS build is numbered like a macOS one. Where either build is
+    /// unknown, the Mac must have the same address too.
+    var identifyingMacReminders: [ClientRecord] {
+        let macs = filter { $0.platform.hasPrefix("macOS ") }
+        return map { client in
+            guard client.product == "remindd", client.platform.hasPrefix("iOS ") else { return client }
+            let platform = "macOS " + client.platform.dropFirst("iOS ".count)
+            let isMac = macs.contains { mac in
+                guard mac.platform == platform else { return false }
+                if let build = client.build, let macBuild = mac.build { return build == macBuild }
+                return mac.remoteAddress == client.remoteAddress
+            }
+            guard isMac else { return client }
+            var corrected = client
+            corrected.platform = platform
+            return corrected
+        }
+    }
 }
 
 public final class DAVHandler: @unchecked Sendable, Loggable {
@@ -135,7 +162,8 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
     private func recordClient(user: String, userAgent: String, address: String) {
         guard !userAgent.isEmpty else { return }
         let parsed = Self.describeClient(userAgent.clipped(to: 256))
-        let record = ClientRecord(username: user, platform: parsed.platform.clipped(to: 64), product: parsed.product.clipped(to: 64),
+        let record = ClientRecord(username: user, platform: parsed.platform.clipped(to: 64),
+                                  build: parsed.build?.clipped(to: 64), product: parsed.product.clipped(to: 64),
                                   remoteAddress: address, lastSeen: Date())
         clients.withLock { clients in
             clients[record.id] = record
@@ -148,9 +176,9 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
 
     /// Apple user agents look like "iOS/18.6 (22G86) dataaccessd/1.0" or
     /// "macOS/15.6 (24G84) CalendarAgent/1012".
-    static func describeClient(_ userAgent: String) -> (platform: String, product: String) {
+    static func describeClient(_ userAgent: String) -> (platform: String, build: String?, product: String) {
         let tokens = userAgent.split(separator: " ")
-        guard let first = tokens.first else { return (userAgent, "") }
+        guard let first = tokens.first else { return (userAgent, nil, "") }
         let pair = first.split(separator: "/", maxSplits: 1)
         var platform = String(first)
         if pair.count == 2 {
@@ -159,7 +187,10 @@ public final class DAVHandler: @unchecked Sendable, Loggable {
         }
         let product = tokens.dropFirst().first { $0.contains("/") && !$0.hasPrefix("(") }
             .map { String($0.split(separator: "/").first ?? "") } ?? ""
-        return (platform, product)
+        let build = tokens.dropFirst().first.flatMap { token in
+            token.hasPrefix("(") && token.hasSuffix(")") && token.count > 2 ? String(token.dropFirst().dropLast()) : nil
+        }
+        return (platform, build, product)
     }
 
     private func route(_ request: HTTPRequest, signedIn: User?, authenticatedUser: inout String?) throws -> HTTPResponse {

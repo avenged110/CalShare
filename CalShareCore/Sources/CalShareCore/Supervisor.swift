@@ -169,8 +169,9 @@ public struct SupervisorSnapshot: Sendable, Codable, Equatable {
     /// Calendar, Reminders, or Contacts on any other Mac.
     public var otherMacClients: [ClientRecord] { clients.filter { $0.platform.hasPrefix("macOS") && !isThisMac($0) } }
 
-    /// iPhones and iPads. Only remote addresses count: a Mac service can describe itself
-    /// with an iOS-style user agent, and an iPhone is never this Mac.
+    /// iPhones and iPads. Only remote addresses count: Reminders on a Mac describes itself
+    /// as iOS, which can't always be corrected (see `identifyingMacReminders`), and an
+    /// iPhone is never this Mac.
     public var mobileClients: [ClientRecord] {
         clients.filter { ($0.platform.hasPrefix("iOS") || $0.platform.hasPrefix("iPadOS")) && !isThisMac($0) }
     }
@@ -2142,7 +2143,8 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         snapshot.events = eventLog.current
         snapshot.enrollmentUses = enrollment.uses.current
         snapshot.requests = requestLog.current
-        snapshot.clients = (sync { davHandler })?.clients.current.values.sorted { $0.lastSeen > $1.lastSeen } ?? []
+        let clients = (sync { davHandler })?.clients.current.values.sorted { $0.lastSeen > $1.lastSeen } ?? []
+        snapshot.clients = clients.identifyingMacReminders
         return snapshot
     }
 

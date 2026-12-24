@@ -8,33 +8,49 @@ import SwiftUI
 
 struct DevicesView: View {
     @Environment(AppModel.self) private var model
+    @State private var tab = Tab.setup
     @State private var selectedAccount: String?
+
+    enum Tab: String, CaseIterable { case setup = "Setup", seen = "Devices Seen" }
 
     var body: some View {
         let accounts = model.snapshot.accounts
         // The chosen account while it exists; after it's deleted, the first one left.
         let username = accounts.first { $0.username == selectedAccount }?.username ?? accounts.first?.username
-        HeaderedPage("Add the account once on each device, using the card for that device. Calendar, Reminders, and Contacts then sync on their own.") {
-            // Always here, so the header never changes; there's only a choice with two or more.
-            HStack {
-                Text("Account:")
-                    .foregroundStyle(accounts.count < 2 ? AnyShapeStyle(disabledControlTextColor) : AnyShapeStyle(.primary))
-                // Room for long account names.
-                MenuPicker(selection: Binding(get: { username ?? "" }, set: { selectedAccount = $0 }),
-                           items: accounts.isEmpty ? [.option(tag: "", title: "None")]
-                               : accounts.map { .option(tag: $0.username, title: $0.displayName.isEmpty ? $0.username : "\($0.displayName) (\($0.username))") },
-                           width: 240)
+        // Always here, so the header never changes; there's only a choice with two or more,
+        // and only the setup cards are for one account.
+        let canChooseAccount = tab == .setup && accounts.count >= 2
+        VStack(spacing: 0) {
+            PageHeader("Add the account once on each device, using the card for that device. Calendar, Reminders, and Contacts then sync on their own.") {
+                HStack {
+                    SegmentedControl(selection: $tab, segments: Tab.allCases.map { .init($0, $0.rawValue) })
+                        .fixedSize()
+                    Spacer()
+                    HStack {
+                        Text("Account:")
+                            .foregroundStyle(canChooseAccount ? AnyShapeStyle(.primary) : AnyShapeStyle(disabledControlTextColor))
+                        // Room for long account names.
+                        MenuPicker(selection: Binding(get: { username ?? "" }, set: { selectedAccount = $0 }),
+                                   items: accounts.isEmpty ? [.option(tag: "", title: "None")]
+                                       : accounts.map { .option(tag: $0.username, title: $0.displayName.isEmpty ? $0.username : "\($0.displayName) (\($0.username))") },
+                                   width: 240)
+                    }
+                    .disabled(!canChooseAccount)
+                }
             }
-            .disabled(accounts.count < 2)
-        } content: {
-            // Read inside the scroll view, as on the Dashboard (see OverviewView): only a
-            // different account makes this a new page.
-            DevicesContent(username: username)
+            Divider()
+
+            // Each tab reads the model inside its own scroll view, as on the Dashboard (see
+            // OverviewView): only a different account makes Setup a new page.
+            switch tab {
+            case .setup: SectionPage { SetupContent(username: username) }
+            case .seen: SectionPage { ConnectedDevicesCard() }
+            }
         }
     }
 }
 
-private struct DevicesContent: View {
+private struct SetupContent: View {
     @Environment(AppModel.self) private var model
     /// Nil only while there are no accounts.
     let username: String?
@@ -56,7 +72,6 @@ private struct DevicesContent: View {
                     .cardPlaceholder()
             }
         }
-        ConnectedDevicesCard()
     }
 }
 

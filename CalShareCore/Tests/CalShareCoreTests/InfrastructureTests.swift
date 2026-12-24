@@ -297,3 +297,51 @@ import Testing
         #expect(try files.contentsOfDirectory(atPath: base.path) == ["AddressBook"])
     }
 }
+
+@Suite struct DeviceListTests {
+    /// Signs in with each user agent (as Apple's services send them) from its address, and
+    /// returns the platform each service is then shown with.
+    private func platforms(_ requests: [(agent: String, address: String)]) throws -> [String] {
+        let (handler, _, _) = try Fixtures.handler()
+        return try requests.map { agent, address in
+            var request = Fixtures.request("PROPFIND", "/dav/", headers: [("Depth", "0"), ("User-Agent", agent)])
+            request.remoteAddress = address
+            #expect(handler.handle(request).status == 207)
+            return try #require(handler.clients.current.values.first { $0.remoteAddress == address && agent.contains($0.product) }).id
+        }.map { id in
+            let records = Array(handler.clients.current.values)
+            let index = try #require(records.firstIndex { $0.id == id })
+            return records.identifyingMacReminders[index].platform
+        }
+    }
+
+    private static let macContacts = "macOS/15.8 (24H23) AddressBookCore/2695.500.71"
+    private static let macReminders = "iOS/15.8 (24H23) remindd/3740.1"
+
+    @Test func remindersOnAMacIsShownAsTheMac() throws {
+        #expect(try platforms([(Self.macReminders, "192.168.1.5"), (Self.macContacts, "192.168.1.5")]) == ["macOS 15.8", "macOS 15.8"])
+        // The build alone settles it when the Mac's services arrive from different addresses.
+        #expect(try platforms([(Self.macReminders, "192.168.1.5"), (Self.macContacts, "fd00::5")]) == ["macOS 15.8", "macOS 15.8"])
+    }
+
+    @Test func remindersOnAPhoneStaysAPhone() throws {
+        // iOS and macOS share version numbers from 26 on, and can share an address.
+        #expect(try platforms([("iOS/26.2 (23C55) remindd/3800", "10.0.0.2"), ("macOS/26.2 (25C56) AddressBookCore/2700", "10.0.0.2")])
+            == ["iOS 26.2", "macOS 26.2"])
+        #expect(try platforms([("iOS/18.7.8 (22H352) remindd/3740", "10.0.0.2"), (Self.macContacts, "10.0.0.2")]) == ["iOS 18.7.8", "macOS 15.8"])
+        // Only Reminders is corrected, and only when a Mac vouches for it.
+        #expect(try platforms([("iOS/15.8 (24H23) dataaccessd/1.0", "10.0.0.2"), (Self.macContacts, "10.0.0.2")]) == ["iOS 15.8", "macOS 15.8"])
+        #expect(try platforms([(Self.macReminders, "10.0.0.2")]) == ["iOS 15.8"])
+    }
+
+    /// Devices saved by builds that didn't keep the system's build are matched by address.
+    @Test func devicesSavedWithoutABuildAreMatchedByAddress() throws {
+        let saved = #"""
+            [{"username":"a","platform":"iOS 15.8","product":"remindd","remoteAddress":"10.0.0.2","lastSeen":0},
+             {"username":"a","platform":"iOS 15.8","product":"remindd","remoteAddress":"10.0.0.3","lastSeen":0},
+             {"username":"a","platform":"macOS 15.8","product":"AddressBookCore","remoteAddress":"10.0.0.2","lastSeen":0}]
+            """#
+        let records = try JSONDecoder().decode([ClientRecord].self, from: Data(saved.utf8))
+        #expect(records.identifyingMacReminders.map(\.platform) == ["macOS 15.8", "iOS 15.8", "macOS 15.8"])
+    }
+}
