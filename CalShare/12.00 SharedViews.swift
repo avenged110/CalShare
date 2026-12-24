@@ -446,10 +446,9 @@ struct TableFooter: View {
 struct Card<Header: View, Content: View>: View {
     /// A fixed height, for cards that must line up in a grid; nil fits the content.
     var height: CGFloat?
-    /// A title row above a divider, centered between the card's top edge and the divider.
+    /// A title row above a divider, centered to the eye between the card's top edge and the
+    /// divider, which is a point below the exact center.
     let header: Header?
-    /// The space between the header's content and the divider.
-    var headerBottomPadding: CGFloat
     /// Above and below the content.
     var contentPadding: CGFloat = 16
     var spacing: CGFloat = 10
@@ -458,15 +457,13 @@ struct Card<Header: View, Content: View>: View {
     init(height: CGFloat? = nil, @ViewBuilder content: () -> Content) where Header == EmptyView {
         self.height = height
         header = nil
-        headerBottomPadding = 12
         self.content = content()
     }
 
-    init(height: CGFloat? = nil, headerBottomPadding: CGFloat = 12, contentPadding: CGFloat = 16, spacing: CGFloat = 10,
+    init(height: CGFloat? = nil, contentPadding: CGFloat = 16, spacing: CGFloat = 10,
          @ViewBuilder header: () -> Header, @ViewBuilder content: () -> Content) {
         self.height = height
         self.header = header()
-        self.headerBottomPadding = headerBottomPadding
         self.contentPadding = contentPadding
         self.spacing = spacing
         self.content = content()
@@ -475,13 +472,13 @@ struct Card<Header: View, Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let header {
-                // Centered between the card's top edge and the divider, whatever the
-                // height of the glyphs in it.
+                // The same place between the card's top edge and the divider, whatever the
+                // height of the glyphs in it: two points less below puts it a point low.
                 header
                     .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
-                    .padding(.bottom, headerBottomPadding)
+                    .padding(.bottom, 10)
                     // Always its natural height. The scroll view offers its content the
                     // visible height, and content a little taller than that was squeezed
                     // to fit, starting with the first card's header.

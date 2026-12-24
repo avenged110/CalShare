@@ -387,7 +387,5 @@ struct DeviceWaitIndicator: View {
             }
         }
         .animation(.default, value: seen)
-        // Sat low in the cards; raised without changing their layout.
-        .offset(y: -2)
     }
 }

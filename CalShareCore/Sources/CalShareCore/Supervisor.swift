@@ -1400,7 +1400,12 @@ public final class Supervisor: @unchecked Sendable, Loggable {
     /// Whether Calendar, Reminders, or Contacts on this Mac has signed in within the last
     /// month (devices are remembered across launches).
     private var localMacClientSeen: Bool {
-        davHandler?.clients.current.values.contains { $0.platform.hasPrefix("macOS") && network.isLocal($0.remoteAddress) } ?? false
+        knownClients(of: davHandler).contains { $0.platform.hasPrefix("macOS") && network.isLocal($0.remoteAddress) }
+    }
+
+    /// The devices to show, the most recently seen first.
+    private func knownClients(of handler: DAVHandler?) -> [ClientRecord] {
+        (handler?.clients.current.values.sorted { $0.lastSeen > $1.lastSeen } ?? []).identifyingMacReminders
     }
 
     /// Runs a maintenance pass now, for tests.
@@ -2143,8 +2148,7 @@ public final class Supervisor: @unchecked Sendable, Loggable {
         snapshot.events = eventLog.current
         snapshot.enrollmentUses = enrollment.uses.current
         snapshot.requests = requestLog.current
-        let clients = (sync { davHandler })?.clients.current.values.sorted { $0.lastSeen > $1.lastSeen } ?? []
-        snapshot.clients = clients.identifyingMacReminders
+        snapshot.clients = knownClients(of: sync { davHandler })
         return snapshot
     }
 

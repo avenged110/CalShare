@@ -90,7 +90,7 @@ struct AccountCard: View {
 
     var body: some View {
         Card {
-            // Centered as a row, so the menu sits midway between the card's top and the divider.
+            // Centered as a row, so the menu lines up with the glyph and title.
             HStack(alignment: .center) {
                 Image(systemName: "person.crop.circle.fill")
                     .font(.system(size: 34))
@@ -105,7 +105,7 @@ struct AccountCard: View {
                 }
                 Spacer()
                 Menu {
-                    Button(SharedText.setUpDevice) { model.show(.devices) }
+                    Button(SharedText.setUpDevice) { model.showDeviceSetup() }
                     Button("Reset Password…", action: resetPassword)
                     Divider()
                     Button("Delete Account…", role: .destructive, action: delete)

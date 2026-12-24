@@ -153,7 +153,7 @@ struct HealthCard: View {
         let summary = revealed ? item.summary : "Awaiting setup"
         let detail = revealed ? item.detail ?? "" : ""
         let button = revealed ? CardButton(item, helperProblem) : nil
-        Card(height: Self.height, headerBottomPadding: 10, contentPadding: Self.contentPadding, spacing: 6) {
+        Card(height: Self.height, contentPadding: Self.contentPadding, spacing: 6) {
             HStack(spacing: 8) {
                 GlyphLabel(item.title, symbol: item.symbol)
                     .font(.headline)

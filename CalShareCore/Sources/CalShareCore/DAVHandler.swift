@@ -46,29 +46,43 @@ public struct ClientRecord: Sendable, Equatable, Identifiable, Codable {
     public var product: String
     public var remoteAddress: String
     public var lastSeen: Date
+
+    /// The system's major version and the number its build starts with: "15.24" for macOS
+    /// 15.8 (24H23). Nil without both.
+    var release: String? {
+        guard let version = platform.split(separator: " ").last?.prefix(while: \.isNumber), !version.isEmpty,
+              let train = build?.prefix(while: \.isNumber), !train.isEmpty else { return nil }
+        return "\(version).\(train)"
+    }
 }
 
 extension [ClientRecord] {
     /// The same devices, with Reminders on a Mac shown as the Mac it is. It's built from the
     /// iPad's, so it describes itself as "iOS" with macOS's version and build, while Calendar
-    /// and Contacts on the same Mac say "macOS". It's taken for a Mac's if a Mac has the same
-    /// version and build, as no iOS build is numbered like a macOS one. Where either build is
-    /// unknown, the Mac must have the same address too.
+    /// and Contacts on the same Mac say "macOS".
+    ///
+    /// The number a build starts with gives it away: iOS and macOS of the same major version
+    /// never share it (iOS 26 is 23, macOS 26 is 25). So it's taken for a Mac's if any Mac has
+    /// both. The rest may differ, as a Mac's services sync at different times after an
+    /// update. Where either build is unknown, a Mac must have the same version and address.
+    ///
+    /// Expects the most recently seen first. Each device is listed once, even if a macOS
+    /// update has Reminders describe itself correctly.
     var identifyingMacReminders: [ClientRecord] {
         let macs = filter { $0.platform.hasPrefix("macOS ") }
+        let macReleases = Set(macs.compactMap(\.release))
+        var listed: Set<String> = []
         return map { client in
             guard client.product == "remindd", client.platform.hasPrefix("iOS ") else { return client }
-            let platform = "macOS " + client.platform.dropFirst("iOS ".count)
-            let isMac = macs.contains { mac in
-                guard mac.platform == platform else { return false }
-                if let build = client.build, let macBuild = mac.build { return build == macBuild }
-                return mac.remoteAddress == client.remoteAddress
-            }
-            guard isMac else { return client }
             var corrected = client
-            corrected.platform = platform
-            return corrected
+            corrected.platform = "macOS " + client.platform.dropFirst("iOS ".count)
+            let isMac = client.release.map(macReleases.contains) == true || macs.contains { mac in
+                (client.release == nil || mac.release == nil)
+                    && mac.platform == corrected.platform && mac.remoteAddress == client.remoteAddress
+            }
+            return isMac ? corrected : client
         }
+        .filter { listed.insert($0.id).inserted }
     }
 }
 

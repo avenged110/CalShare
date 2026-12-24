@@ -30,8 +30,11 @@ struct DevicesView: View {
                         Text("Account:")
                             .foregroundStyle(canChooseAccount ? AnyShapeStyle(.primary) : AnyShapeStyle(disabledControlTextColor))
                         // Room for long account names.
-                        MenuPicker(selection: Binding(get: { username ?? "" }, set: { selectedAccount = $0 }),
-                                   items: accounts.isEmpty ? [.option(tag: "", title: "None")]
+                        // Devices Seen lists every account's devices, so it says so there; the
+                        // account chosen for Setup is kept.
+                        MenuPicker(selection: Binding(get: { tab == .seen ? "" : username ?? "" }, set: { selectedAccount = $0 }),
+                                   items: tab == .seen ? [.option(tag: "", title: "All")]
+                                       : accounts.isEmpty ? [.option(tag: "", title: "None")]
                                        : accounts.map { .option(tag: $0.username, title: $0.displayName.isEmpty ? $0.username : "\($0.displayName) (\($0.username))") },
                                    width: 240)
                     }
@@ -47,6 +50,8 @@ struct DevicesView: View {
             case .seen: SectionPage { ConnectedDevicesCard() }
             }
         }
+        // “Set Up a Device…” chosen while this page is already showing.
+        .onChange(of: model.deviceSetupRequests) { tab = .setup }
     }
 }
 
@@ -75,6 +80,47 @@ private struct SetupContent: View {
     }
 }
 
+/// The shape of every card on the page: a glyph and title above a divider, with an optional
+/// status at the far end of their row, then the content.
+private struct DeviceCard<Glyph: View, Content: View>: View {
+    let title: String
+    let status: AnyView?
+    let glyph: Glyph
+    let content: Content
+
+    init(_ title: String, status: AnyView? = nil, @ViewBuilder glyph: () -> Glyph, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.status = status
+        self.glyph = glyph()
+        self.content = content()
+    }
+
+    var body: some View {
+        Card {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    // Every card's glyph gets the same slot, so the titles line up.
+                    glyph.frame(width: 28)
+                    Text(title)
+                }
+                .font(.title3.weight(.semibold))
+                Spacer(minLength: 0)
+                if let status { status }
+            }
+            // The same height whatever the glyph or status, so every header is too.
+            .frame(height: 22)
+        } content: {
+            content
+        }
+    }
+}
+
+extension DeviceCard where Glyph == Image {
+    init(_ title: String, symbol: String, status: AnyView? = nil, @ViewBuilder content: () -> Content) {
+        self.init(title, status: status, glyph: { Image(systemName: symbol) }, content: content)
+    }
+}
+
 /// Every setup card has the same shape: a title (with an optional status at the far
 /// end of its row), numbered steps, then the controls that carry them out.
 struct SetupCard<Controls: View>: View {
@@ -93,14 +139,7 @@ struct SetupCard<Controls: View>: View {
     }
 
     var body: some View {
-        Card {
-            HStack(alignment: .firstTextBaseline) {
-                // Every card's glyph gets the same slot, so the titles line up.
-                GlyphLabel(title, symbol: symbol)
-                    .font(.title3.weight(.semibold))
-                Spacer(minLength: 8)
-                if let status { status }
-            }
+        DeviceCard(title, symbol: symbol, status: status) {
             InstructionList(steps: steps)
             controls
         }
@@ -389,21 +428,17 @@ struct BlockedConnectionsCard: View {
     var body: some View {
         let https = model.snapshot.httpsPort ?? model.snapshot.configuration.httpsPort
         let http = model.snapshot.httpPort ?? model.snapshot.configuration.httpPort
-        Card {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                SymbolBadge(.error, diameter: 20)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Other Devices Can't Reach CalShare").font(.headline)
-                    Text("Something on this Mac refuses incoming connections to CalShare Helper, almost always a firewall. Until that's fixed, other devices can't sync, and setup profiles fail to install.")
-                        .fixedSize(horizontal: false, vertical: true)
-                    InstructionList(steps: [
-                        "Little Snitch: Add a rule that allows CalShare Helper incoming TCP connections on ports \(https) and \(http) from the local network. A rule allowing outgoing connections doesn't cover this.",
-                        "macOS firewall: System Settings › Network › Firewall › Options, set CalShare Helper to Allow incoming connections.",
-                        "Lulu or another firewall: Allow incoming connections for CalShare Helper.",
-                    ])
-                    FixButton(title: "Check Now", fix: .checkNetworkAccess, controlSize: .regular)
-                }
-            }
+        DeviceCard("Other Devices Can't Reach CalShare") {
+            SymbolBadge(.error, diameter: 20)
+        } content: {
+            Text("Something on this Mac refuses incoming connections to CalShare Helper, almost always a firewall. Until that's fixed, other devices can't sync, and setup profiles fail to install.")
+                .fixedSize(horizontal: false, vertical: true)
+            InstructionList(steps: [
+                "Little Snitch: Add a rule that allows CalShare Helper incoming TCP connections on ports \(https) and \(http) from the local network. A rule allowing outgoing connections doesn't cover this.",
+                "macOS firewall: System Settings › Network › Firewall › Options, set CalShare Helper to Allow incoming connections.",
+                "Lulu or another firewall: Allow incoming connections for CalShare Helper.",
+            ])
+            FixButton(title: "Check Now", fix: .checkNetworkAccess, controlSize: .regular)
         }
     }
 }
@@ -412,9 +447,7 @@ struct ConnectedDevicesCard: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        Card {
-            GlyphLabel("Devices Seen", symbol: "antenna.radiowaves.left.and.right")
-                .font(.title3.weight(.semibold))
+        DeviceCard("Devices Seen", symbol: "antenna.radiowaves.left.and.right") {
             if model.snapshot.clients.isEmpty {
                 Text("No device has synced in the last 30 days.")
                     .foregroundStyle(.secondary)

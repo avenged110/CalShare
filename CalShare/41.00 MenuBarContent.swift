@@ -100,7 +100,7 @@ final class MenuBarItem {
             // The same shortcuts as their counterparts in the app's menu bar.
             .action(id: "dashboard", title: "Open Dashboard", key: "d") { [model] in model.openDashboard() },
             .action(id: "setUpDevice", title: SharedText.setUpDevice, key: "d",
-                    modifiers: [.command, .shift]) { [model] in model.show(.devices) },
+                    modifiers: [.command, .shift]) { [model] in model.showDeviceSetup() },
             .action(id: "backUpNow", title: SharedText.backUpNow, key: "b",
                     modifiers: [.command, .shift]) { [model] in model.perform(.backupNow) },
             .separator,

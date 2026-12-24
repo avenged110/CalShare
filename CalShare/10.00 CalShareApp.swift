@@ -42,7 +42,7 @@ struct CalShareApp: App {
                 Button(SharedText.restartServer) { appDelegate.model.perform(.restartServer) }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
                 Divider()
-                NavigationCommand(title: SharedText.setUpDevice, item: .devices, model: appDelegate.model)
+                NavigationCommand(title: SharedText.setUpDevice, model: appDelegate.model) { $0.showDeviceSetup() }
                     .keyboardShortcut("d", modifiers: [.command, .shift])
                 Button(SharedText.setupAssistant) {
                     appDelegate.model.openDashboard()
@@ -98,18 +98,28 @@ struct SidebarCommand: View {
     }
 }
 
-/// A menu command that brings up the dashboard on one of its pages. It carries its own
+/// A menu command that brings up the dashboard, on one of its pages. It carries its own
 /// `openWindow`, so it works whether or not the window has ever been shown.
 struct NavigationCommand: View {
     let title: String
-    let item: SidebarItem
     let model: AppModel
+    let action: (AppModel) -> Void
     @Environment(\.openWindow) private var openWindow
+
+    init(title: String, model: AppModel, action: @escaping (AppModel) -> Void) {
+        self.title = title
+        self.model = model
+        self.action = action
+    }
+
+    init(title: String, item: SidebarItem, model: AppModel) {
+        self.init(title: title, model: model) { $0.show(item) }
+    }
 
     var body: some View {
         Button(title) {
             model.openWindowAction = { openWindow(id: $0) }
-            model.show(item)
+            action(model)
         }
     }
 }
@@ -187,6 +197,10 @@ enum DockPresence: Loggable {
     static let logTag = "[Dock]"
 
     private static var observers: [any NSObjectProtocol] = []
+    /// Whether the dashboard is about to be shown, once CalShare has finished entering the Dock.
+    private static var isEntering = false
+    /// Counts the times CalShare has become the active app.
+    private static var activations = 0
 
     static var dashboard: NSWindow? { NSApp.windows.first(where: isDashboard) }
 
@@ -204,6 +218,9 @@ enum DockPresence: Loggable {
                 guard let window, isDashboard(window) else { return }
                 if Preferences.closeToMenuBar { setPolicy(.accessory) }
             }
+        })
+        observers.append(center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: nil) { _ in
+            MainActor.assumeIsolated { activations += 1 }
         })
         // A backstop for any way of showing the window that doesn't go through
         // `bringForward(showing:)` first.
@@ -228,24 +245,33 @@ enum DockPresence: Loggable {
     /// macOS finishes making an accessory app a regular one on its own time. An app activated
     /// before then gets its Dock icon but can be left with a blank menu bar until the user has
     /// switched apps, sometimes more than once. So the rest waits a moment, too short to notice;
-    /// an app that is already regular doesn't wait.
+    /// an app that is already regular doesn't wait. Asked again during the wait, it shows the
+    /// dashboard once, at the end of it.
     static func bringForward(showing show: @escaping @MainActor () -> Void) {
+        if isEntering { return }
         guard NSApp.activationPolicy() != .regular else {
             NSApp.activate()
             return show()
         }
         let wasActive = NSApp.isActive
+        let earlierActivations = activations
+        isEntering = true
         setPolicy(.regular)
         Task {
             try? await Task.sleep(for: .milliseconds(100))
+            isEntering = false
             NSApp.activate()
             show()
+            let activeOnceShown = NSApp.isActive
             try? await Task.sleep(for: .milliseconds(300))
             // macOS can turn down a request that no longer looks like the click's own.
-            let turnedDown = !NSApp.isActive
+            // Not active after having been is the user's doing, as is closing the dashboard:
+            // CalShare then stays in the background.
+            let turnedDown = !NSApp.isActive && !activeOnceShown && activations == earlierActivations
+                && dashboard?.isVisible == true
             if turnedDown { NSApp.activate(ignoringOtherApps: true) }
             try? await Task.sleep(for: .milliseconds(300))
-            log("Dashboard opened from the menu bar: \(wasActive ? "already active" : turnedDown ? "activated on the second try" : "activated"); "
+            log("Dashboard opened from outside the Dock: \(wasActive ? "already active" : turnedDown ? "activated on the second try" : "activated"); "
                 + "active: \(NSApp.isActive), owns the menu bar: \(NSRunningApplication.current.ownsMenuBar), menus: \(NSApp.mainMenu?.items.count ?? 0)")
         }
     }

@@ -402,6 +402,15 @@ final class AppModel: Loggable {
         openDashboard()
     }
 
+    /// Brings up the dashboard on the setup cards, for “Set Up a Device…”. The Devices page
+    /// opens on them, but may already be showing Devices Seen.
+    func showDeviceSetup() {
+        deviceSetupRequests += 1
+        show(.devices)
+    }
+
+    private(set) var deviceSetupRequests = 0
+
     /// Set by the dashboard view, which has the SwiftUI environment's openWindow.
     var openWindowAction: ((String) -> Void)?
 

@@ -329,9 +329,40 @@ import Testing
         #expect(try platforms([("iOS/26.2 (23C55) remindd/3800", "10.0.0.2"), ("macOS/26.2 (25C56) AddressBookCore/2700", "10.0.0.2")])
             == ["iOS 26.2", "macOS 26.2"])
         #expect(try platforms([("iOS/18.7.8 (22H352) remindd/3740", "10.0.0.2"), (Self.macContacts, "10.0.0.2")]) == ["iOS 18.7.8", "macOS 15.8"])
+        // iOS 18 and macOS 13 builds both start with 22.
+        #expect(try platforms([("iOS/18.6 (22G86) remindd/3740", "10.0.0.2"), ("macOS/13.6 (22G120) AddressBookCore/2600", "10.0.0.2")])
+            == ["iOS 18.6", "macOS 13.6"])
         // Only Reminders is corrected, and only when a Mac vouches for it.
         #expect(try platforms([("iOS/15.8 (24H23) dataaccessd/1.0", "10.0.0.2"), (Self.macContacts, "10.0.0.2")]) == ["iOS 15.8", "macOS 15.8"])
         #expect(try platforms([(Self.macReminders, "10.0.0.2")]) == ["iOS 15.8"])
+    }
+
+    /// A Mac's services sync at different times, so after an update Contacts can still be
+    /// listed with the version or build before it.
+    @Test func remindersIsRecognizedRightAfterAnUpdate() throws {
+        for updated in ["iOS/15.8 (24H31) remindd/3740.1", "iOS/15.9 (24I5) remindd/3741"] {
+            #expect(try platforms([(updated, "192.168.1.5"), (Self.macContacts, "192.168.1.5")]).first?.hasPrefix("macOS 15.") == true)
+        }
+    }
+
+    @Test func aDeviceIsNeverListedTwice() {
+        func record(_ platform: String, _ product: String, _ age: Double) -> ClientRecord {
+            ClientRecord(username: "a", platform: platform, build: "24H23", product: product, remoteAddress: "10.0.0.2", lastSeen: Date(timeIntervalSince1970: 1_000 - age))
+        }
+        // As if an update had Reminders start calling itself macOS.
+        let records = [record("macOS 15.8", "remindd", 0), record("macOS 15.8", "AddressBookCore", 1), record("iOS 15.8", "remindd", 2)]
+        #expect(records.identifyingMacReminders == Array(records.prefix(2)))
+    }
+
+    /// User agents that aren't Apple's, or are malformed, are listed as they are.
+    @Test func oddUserAgentsAreLeftAlone() {
+        for agent in ["", " ", "()", "iOS/", "iOS/15.8", "iOS/15.8 () remindd/1", "iOS/15.8 (H) remindd/1", "iOS/x (24H23) remindd/1",
+                      "iOS/15.8 (24H23 remindd/1", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) Thunderbird/128", "DAVx5/4.4 (2026/01/01; dav4jvm) Android/14"] {
+            let parsed = DAVHandler.describeClient(agent)
+            let record = ClientRecord(username: "a", platform: parsed.platform, build: parsed.build, product: parsed.product, remoteAddress: "b", lastSeen: Date())
+            let mac = ClientRecord(username: "a", platform: "macOS 15.8", build: "24H23", product: "AddressBookCore", remoteAddress: "c", lastSeen: Date())
+            #expect([record, mac].identifyingMacReminders == [record, mac], "\(agent)")
+        }
     }
 
     /// Devices saved by builds that didn't keep the system's build are matched by address.
