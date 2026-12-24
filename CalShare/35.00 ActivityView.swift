@@ -56,13 +56,35 @@ struct ActivityView: View {
     }
 }
 
+/// Lets a long list open with a screenful of rows and take in the rest a few at a time, right
+/// after: all at once, they hold the page up for about half a second.
+private struct GradualRows: ViewModifier {
+    static let step = 30
+    @Binding var count: Int
+    let total: Int
+
+    func body(content: Content) -> some View {
+        content.task {
+            while count < total {
+                try? await Task.sleep(for: .milliseconds(20))
+                guard !Task.isCancelled else { return }
+                count += 2 * Self.step
+            }
+            // Whatever is added from now on shows at once.
+            count = .max
+        }
+    }
+}
+
 private struct EventList: View {
     @Environment(AppModel.self) private var model
+    @State private var count = GradualRows.step
 
     var body: some View {
         GroupedTable(style: .card) {
-            ForEach(model.snapshot.events) { EventRow(event: $0) }
+            ForEach(model.snapshot.events.prefix(count)) { EventRow(event: $0) }
         }
+        .modifier(GradualRows(count: $count, total: model.snapshot.events.count))
     }
 }
 
@@ -71,6 +93,7 @@ private struct EventList: View {
 private struct RequestList: View {
     @Environment(AppModel.self) private var model
     let hiddenMethods: Set<String>
+    @State private var count = GradualRows.step
 
     static func shows(_ entry: RequestLogEntry, hiding hidden: Set<String>) -> Bool {
         !hidden.contains(MethodFilterMenu.group(of: entry.method))
@@ -79,28 +102,46 @@ private struct RequestList: View {
     var body: some View {
         let requests = model.snapshot.requests.filter { Self.shows($0, hiding: hiddenMethods) }
         GroupedTable(style: .card) {
-            row(time: Text("Time"), method: Text("Method"), path: Text("Path"), status: Text("Status"),
-                account: Text("Account"), client: Text("Client"), milliseconds: Text("ms"))
+            RequestColumns(time: Text("Time"), method: Text("Method"), path: Text("Path"), status: Text("Status"),
+                           account: Text("Account"), client: Text("Client"), milliseconds: Text("ms"))
                 .bold()
                 .foregroundStyle(.secondary)
             // By each entry's own identity: identified by position, every row would change
             // whenever a new request arrived at the top.
-            ForEach(requests) { entry in
-                row(time: Text(entry.date, format: .dateTime.hour().minute().second()),
-                    method: Text(entry.method).monospaced(),
-                    path: TruncatingText(entry.path, mode: .middle),
-                    status: Text("\(entry.status)").monospaced()
-                        .foregroundStyle(entry.status >= 500 ? .red : entry.status >= 400 && entry.status != 401 && entry.status != 404 ? .orange : .primary),
-                    account: Text(entry.username ?? "—"),
-                    client: TruncatingText(entry.client.isEmpty ? entry.remoteAddress : "\(entry.remoteAddress) (\(entry.client))"),
-                    milliseconds: Text("\(entry.milliseconds)").monospacedDigit())
-            }
+            ForEach(requests.prefix(count)) { RequestRow(entry: $0) }
         }
         .font(.subheadline)
+        .modifier(GradualRows(count: $count, total: requests.count))
     }
+}
 
-    private func row(time: some View, method: some View, path: some View, status: some View,
-                     account: some View, client: some View, milliseconds: some View) -> some View {
+/// A view of its own, so a new request at the top doesn't make every other row again.
+private struct RequestRow: View {
+    let entry: RequestLogEntry
+
+    var body: some View {
+        RequestColumns(time: Text(entry.date, format: .dateTime.hour().minute().second()),
+                       method: Text(entry.method).monospaced(),
+                       path: TruncatingText(entry.path, mode: .middle),
+                       status: Text("\(entry.status)").monospaced()
+                           .foregroundStyle(entry.status >= 500 ? .red : entry.status >= 400 && entry.status != 401 && entry.status != 404 ? .orange : .primary),
+                       account: Text(entry.username ?? "—"),
+                       client: TruncatingText(entry.client.isEmpty ? entry.remoteAddress : "\(entry.remoteAddress) (\(entry.client))"),
+                       milliseconds: Text("\(entry.milliseconds)").monospacedDigit())
+    }
+}
+
+/// The columns the titles and every request share.
+private struct RequestColumns<Time: View, Method: View, Path: View, Status: View, Account: View, Client: View, Milliseconds: View>: View {
+    let time: Time
+    let method: Method
+    let path: Path
+    let status: Status
+    let account: Account
+    let client: Client
+    let milliseconds: Milliseconds
+
+    var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             time.frame(width: 70, alignment: .leading)
             method.frame(width: 80, alignment: .leading)

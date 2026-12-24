@@ -312,7 +312,9 @@ struct GroupedTable<Content: View>: View {
     var body: some View {
         let rows = VStack(alignment: .leading, spacing: 0) {
             Group(subviews: content) { rows in
-                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                // By each row's own identity: by position, a new row at the top would change
+                // every row below it.
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                     if hasDivider(above: index) { Divider().padding(.horizontal, 12) }
                     row
                         .padding(.horizontal, 12)

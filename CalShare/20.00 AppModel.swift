@@ -70,9 +70,9 @@ final class AppModel: Loggable {
     var openSheets = 0
     var loginItemEnabled = SMAppService.mainApp.status == .enabled
 
-    private var refreshInFlight = false
-    private var refreshAgain = false
-    private var timer: Timer?
+    @ObservationIgnored private var refreshInFlight = false
+    @ObservationIgnored private var refreshAgain = false
+    @ObservationIgnored private var timer: Timer?
 
     /// Whether pages show the server's real status (see `setupReachedChecks`).
     var statusRevealed: Bool { !hasLoaded || snapshot.configuration.setupCompleted || setupReachedChecks }
@@ -80,7 +80,7 @@ final class AppModel: Loggable {
     init() {
         // Both come from the connection's own queue.
         let model = Locked<WeakModel>(WeakModel())
-        helper = HelperManager(onChange: { Task { @MainActor in model.current.value?.refresh() } },
+        helper = HelperManager(onChange: { Task { @MainActor in model.current.value?.serverChanged() } },
                                onShowOverview: { Task { @MainActor in model.current.value?.show(.overview) } })
         model.withLock { $0.value = self }
     }
@@ -114,6 +114,10 @@ final class AppModel: Loggable {
                 // button shows it as working.
                 if self.helper.isRunning { try? await self.server.perform(.checkNetworkAccess) }
             }
+        }
+        // The lists aren't kept current while nobody can see them (see `publish`).
+        center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in if let self, self.listsAreBehind, Self.dashboardIsOnScreen { self.refresh() } }
         }
         // The helper posts no notification for what the dashboard in front already shows.
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSApplication.didResignActiveNotification] {
@@ -172,10 +176,28 @@ final class AppModel: Loggable {
         } catch { log("Handing over the settings failed: \(error)", level: .warning) }
     }
 
+    /// The helper says something changed: at once the first time, then once a second at most,
+    /// however many requests a syncing device sends.
+    private func serverChanged() {
+        guard !changeWaiting else { return }
+        let wait = lastFetch.map { .seconds(1) - (ContinuousClock.now - $0) } ?? .zero
+        guard wait > .zero else { return refresh() }
+        changeWaiting = true
+        Task {
+            try? await Task.sleep(for: wait)
+            changeWaiting = false
+            refresh()
+        }
+    }
+
+    @ObservationIgnored private var changeWaiting = false
+    @ObservationIgnored private var lastFetch: ContinuousClock.Instant?
+
     /// Fetches a snapshot; bursts of requests collapse into one follow-up.
     func refresh() {
         if refreshInFlight { refreshAgain = true; return }
         refreshInFlight = true
+        lastFetch = .now
         Task {
             await fetch()
             refreshInFlight = false
@@ -251,10 +273,19 @@ final class AppModel: Loggable {
     private func publish(_ snapshot: SupervisorSnapshot) {
         var snapshot = snapshot
         if helperProblem != nil { snapshot.health.insert(helperHealth, at: 0) }
+        // The long lists are most of the work of an update, and only the dashboard shows them.
+        listsAreBehind = !Self.dashboardIsOnScreen && (snapshot.requests != self.snapshot.requests || snapshot.events != self.snapshot.events)
+        if listsAreBehind { (snapshot.requests, snapshot.events) = (self.snapshot.requests, self.snapshot.events) }
         // Only a changed snapshot is published: every page reading it re-renders, and most
         // refreshes (the timer's, a burst of syncs) bring nothing new.
         if snapshot != self.snapshot { self.snapshot = snapshot }
     }
+
+    /// Whether the dashboard's lists are older than the last report.
+    @ObservationIgnored private var listsAreBehind = false
+
+    /// Whether any of the dashboard can be seen: it's open, and neither minimized nor covered.
+    private static var dashboardIsOnScreen: Bool { dashboardWindow?.occlusionState.contains(.visible) == true }
 
     /// The helper's own card. The app makes it, since a helper that isn't running can't report that.
     var helperHealth: ComponentHealth {
